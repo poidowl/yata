@@ -130,10 +130,10 @@ function getFalsifierResult(report, id) {
   return found;
 }
 
-describe("M2: 64-Axis Falsifier Registry & Report Engine", () => {
-  it("exports ORIGINAL_6_FALSIFIERS (6) and DEFAULT_FALSIFIERS (64) in exact F1..F64 order with unique IDs", () => {
+describe("M2: 70-Axis Falsifier Registry & Report Engine", () => {
+  it("exports ORIGINAL_6_FALSIFIERS (6) and DEFAULT_FALSIFIERS (70) in exact F1..F70 order with unique IDs", () => {
     assert.equal(ORIGINAL_6_FALSIFIERS.length, 6);
-    assert.equal(DEFAULT_FALSIFIERS.length, 65);
+    assert.equal(DEFAULT_FALSIFIERS.length, 70);
 
     const expectedCoreIds = [
       "F1_HARSH_EDGE",
@@ -149,7 +149,7 @@ describe("M2: 64-Axis Falsifier Registry & Report Engine", () => {
     );
 
     const seen = new Set();
-    for (let i = 0; i < 65; i++) {
+    for (let i = 0; i < 70; i++) {
       const f = DEFAULT_FALSIFIERS[i];
       assert.ok(f.id.startsWith(`F${i + 1}_`), `Index ${i} expected F${i + 1}_*, got ${f.id}`);
       assert.equal(typeof f.domain, "string");
@@ -173,12 +173,12 @@ describe("M2: 64-Axis Falsifier Registry & Report Engine", () => {
       assert.equal(
         rep.verdict,
         "SURVIVED_KAWAII_CANDIDATE",
-        `${item.label} should survive 0/64, but triggered: ${triggered
+        `${item.label} should survive 0/70, but triggered: ${triggered
           .map((t) => `${t.id}(score=${t.score}, ${t.evidence})`)
           .join("; ")}`
       );
       assert.equal(rep.triggeredCount, 0);
-      assert.equal(rep.totalFalsifiers, 65);
+      assert.equal(rep.totalFalsifiers, 70);
       for (const f of rep.falsifiers) {
         assert.ok(Number.isFinite(f.score) && f.score >= 0 && f.score <= 1, `${f.id} score invalid`);
       }
@@ -739,7 +739,7 @@ describe("M2: 64-Axis Falsifier Registry & Report Engine", () => {
       ["short15ms", shortClip],
     ]) {
       const rep = analyzeSamples(buf, SR, { label });
-      assert.equal(rep.totalFalsifiers, 65);
+      assert.equal(rep.totalFalsifiers, 70);
       for (const f of rep.falsifiers) {
         assert.ok(
           Number.isFinite(f.score) && f.score >= 0 && f.score <= 1,
@@ -790,7 +790,7 @@ describe("M2: 64-Axis Falsifier Registry & Report Engine", () => {
     });
 
     const cmp = compareReports(repCore, repAll);
-    assert.equal(cmp.deltas.length, 65);
+    assert.equal(cmp.deltas.length, 70);
 
     const d1 = cmp.deltas.find((d) => d.id === "F1_HARSH_EDGE");
     assert.ok(d1 && d1.aScore !== null && d1.bScore !== null && d1.deltaBMinusA !== null);
@@ -813,7 +813,7 @@ describe("M2: 64-Axis Falsifier Registry & Report Engine", () => {
     const compactClean = formatForLLM(repClean);
     const verboseClean = formatForLLM(repClean, { verbose: true });
     assert.ok(compactClean.split("\n").length <= 10, `Compact clean too long: ${compactClean.split("\n").length}`);
-    assert.ok(verboseClean.split("\n").length > 65, "Verbose dump should include all 64 falsifiers");
+    assert.ok(verboseClean.split("\n").length > 70, "Verbose dump should include all 70 falsifiers");
 
     const repBad = analyzeSamples(dc, SR, { label: "dc_bad" });
     const compactBad = formatForLLM(repBad);
@@ -1333,5 +1333,207 @@ describe("M2: 64-Axis Falsifier Registry & Report Engine", () => {
     assert.equal(f65Low.observability, "unobservable");
     assert.equal(f65Low.triggered, false);
     assert.equal(f65Low.score, 0);
+  });
+
+  it("measurement axes: rise time, softest burst, nasal spike vs chop, resonance bands; F38 is not improvement", () => {
+    const morae = (attackMs) => {
+      const dur = 1.25;
+      const n = Math.round(SR * dur);
+      const s = new Float32Array(n);
+      const starts = [0.06, 0.34, 0.62, 0.9];
+      const clickAt = 0.62 + 0.02;
+      for (let i = 0; i < n; i++) {
+        const t = i / SR;
+        let env = 0;
+        for (const st of starts) {
+          const u = t - st;
+          if (u < 0 || u >= 0.24) continue;
+          const atk = attackMs / 1000;
+          let e = u < atk ? u / atk : 1;
+          const rem = 0.24 - u;
+          if (rem < 0.07) e *= rem / 0.07;
+          env = Math.max(env, 0.38 * e);
+        }
+        const cu = t - clickAt;
+        if (cu >= 0 && cu < 0.003) env = Math.max(env, 0.95);
+        s[i] = env * Math.sin(2 * Math.PI * 240 * t);
+      }
+      return s;
+    };
+
+    const fast = analyzeSamples(morae(40), SR, { label: "atk40" });
+    const slow = analyzeSamples(morae(95), SR, { label: "atk95" });
+    assert.ok(
+      Math.abs(fast.features.maxAttackTimeSec - slow.features.maxAttackTimeSec) < 0.04,
+      `sharpest instant moved: ${fast.features.maxAttackTimeSec} vs ${slow.features.maxAttackTimeSec}`
+    );
+    assert.ok(
+      slow.features.voiceAttackMs > fast.features.voiceAttackMs * 1.6,
+      `voiceAttackMs ${fast.features.voiceAttackMs} -> ${slow.features.voiceAttackMs}`
+    );
+    assert.ok(
+      fast.features.voiceAttackSharpestMs + 8 < fast.features.voiceAttackMs,
+      `sharpest ${fast.features.voiceAttackSharpestMs} was not set aside from median ${fast.features.voiceAttackMs}`
+    );
+    const f66Fast = getFalsifierResult(fast, "F66_VOICE_ATTACK_RISE");
+    const f66Slow = getFalsifierResult(slow, "F66_VOICE_ATTACK_RISE");
+    assert.ok(
+      f66Fast.score - f66Slow.score >= 0.15,
+      `F66 score ${f66Fast.score} -> ${f66Slow.score} (ms ${fast.features.voiceAttackMs} -> ${slow.features.voiceAttackMs})`
+    );
+
+    const bursts = (earlyAmp) => {
+      const dur = 0.95;
+      const n = Math.round(SR * dur);
+      const s = new Float32Array(n);
+      const rand = mulberry32(7);
+      const addVowel = (t0, durV, amp) => {
+        for (let i = Math.round(t0 * SR); i < Math.min(n, Math.round((t0 + durV) * SR)); i++) {
+          const t = i / SR;
+          const u = (t - t0) / durV;
+          const e = Math.sin(Math.PI * Math.min(1, Math.max(0, u)));
+          const ph = 2 * Math.PI * 280 * t;
+          s[i] += amp * e * (Math.sin(ph) + 0.28 * Math.sin(2 * ph));
+        }
+      };
+      const addBurst = (t0, amp) => {
+        let prev = 0;
+        for (let i = Math.round(t0 * SR); i < Math.min(n, Math.round((t0 + 0.012) * SR)); i++) {
+          const w = rand() * 2 - 1;
+          const hp = w - 0.92 * prev;
+          prev = w;
+          s[i] += amp * hp;
+        }
+      };
+      addBurst(0.12, earlyAmp);
+      addVowel(0.14, 0.2, 0.34);
+      addBurst(0.55, 0.85);
+      addVowel(0.57, 0.2, 0.34);
+      return s;
+    };
+    const bright = analyzeSamples(bursts(0.7), SR, { label: "burst_bright" });
+    const softened = analyzeSamples(bursts(0.07), SR, { label: "burst_soft" });
+    const f67Bright = getFalsifierResult(bright, "F67_BURST_VOWEL_HF_CONTRAST");
+    const f67Soft = getFalsifierResult(softened, "F67_BURST_VOWEL_HF_CONTRAST");
+    assert.ok(bright.features.burstVowelHfCount >= 2, `expected two bursts, got ${bright.features.burstVowelHfCount}`);
+    assert.ok(softened.features.burstVowelHfCount >= 2, `softened burst count ${softened.features.burstVowelHfCount}`);
+    assert.ok(
+      bright.features.burstVowelHfDeltaDb > softened.features.burstVowelHfDeltaDb + 8,
+      `softest-burst delta ${bright.features.burstVowelHfDeltaDb} vs ${softened.features.burstVowelHfDeltaDb}`
+    );
+    assert.ok(
+      f67Bright.score - f67Soft.score >= 0.1,
+      `F67 ${f67Bright.score} -> ${f67Soft.score} (delta ${bright.features.burstVowelHfDeltaDb} vs ${softened.features.burstVowelHfDeltaDb})`
+    );
+    assert.ok(
+      softened.features.burstVowelHfTimeSec < 0.4,
+      `softest burst hid behind the later peak at ${softened.features.burstVowelHfTimeSec}s`
+    );
+
+    const nasalPhrase = (nasalAmp, releaseMs) => {
+      const dur = 0.75;
+      const n = Math.round(SR * dur);
+      const s = new Float32Array(n);
+      const rel = releaseMs / 1000;
+      for (let i = 0; i < n; i++) {
+        const t = i / SR;
+        let env = 0;
+        if (t >= 0.14 && t < 0.58) {
+          const u = t - 0.14;
+          const bodyDur = 0.44;
+          const atk = u < 0.04 ? u / 0.04 : 1;
+          const rem = bodyDur - u;
+          const relE = rem < rel ? Math.max(0, rem / rel) : 1;
+          env = 0.34 * atk * relE;
+        }
+        if (t >= 0.03 && t < 0.06) {
+          const u = (t - 0.03) / 0.03;
+          env = Math.max(env, nasalAmp * Math.sin(Math.PI * u));
+        }
+        s[i] = env * Math.sin(2 * Math.PI * 210 * t);
+      }
+      return s;
+    };
+    for (const releaseMs of [250, 8]) {
+      const spiky = analyzeSamples(nasalPhrase(0.95, releaseMs), SR, { label: `nasal_spike_${releaseMs}` });
+      const smooth = analyzeSamples(nasalPhrase(0.3, releaseMs), SR, { label: `nasal_smooth_${releaseMs}` });
+      const f5Spike = getFalsifierResult(spiky, "F5_ABRUPT_TAIL");
+      const f5Smooth = getFalsifierResult(smooth, "F5_ABRUPT_TAIL");
+      assert.equal(
+        f5Spike.triggered,
+        f5Smooth.triggered,
+        `F5 flipped after nasal smoothing at release ${releaseMs}ms: spike=${f5Spike.triggered} (${f5Spike.evidence}) smooth=${f5Smooth.triggered} (${f5Smooth.evidence})`
+      );
+      if (releaseMs >= 80) assert.equal(f5Smooth.triggered, false, f5Smooth.evidence);
+      if (releaseMs < 20) assert.equal(f5Smooth.triggered, true, f5Smooth.evidence);
+      const f68Spike = getFalsifierResult(spiky, "F68_NASAL_PEAK_PROMINENCE");
+      const f68Smooth = getFalsifierResult(smooth, "F68_NASAL_PEAK_PROMINENCE");
+      assert.ok(
+        f68Spike.score > f68Smooth.score + 0.15,
+        `F68 did not see the smoothed nasal: ${f68Spike.score} (${f68Spike.evidence}) vs ${f68Smooth.score} (${f68Smooth.evidence})`
+      );
+    }
+
+    const resonant = (shaped) => {
+      const dur = 0.7;
+      const n = Math.round(SR * dur);
+      const s = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        const t = i / SR;
+        const env = smoothEnv(t, dur, 0.05, 0.1);
+        const f0 = 180;
+        let x = 0;
+        for (let h = 1; h <= 36; h++) {
+          const hz = f0 * h;
+          if (hz > 6800) break;
+          let a = 1 / h;
+          if (shaped && hz >= 2800 && hz <= 3800) a *= 6.3;
+          if (shaped && hz >= 4700 && hz <= 5200) a *= 0.32;
+          x += a * Math.sin(2 * Math.PI * hz * t + 0.15 * h);
+        }
+        s[i] = env * x;
+      }
+      let pk = 0;
+      for (let i = 0; i < n; i++) pk = Math.max(pk, Math.abs(s[i]));
+      const g = pk > 1e-8 ? 0.45 / pk : 1;
+      for (let i = 0; i < n; i++) s[i] *= g;
+      return s;
+    };
+    const plain = analyzeSamples(resonant(false), SR, { label: "res_plain" });
+    const shaped = analyzeSamples(resonant(true), SR, { label: "res_shaped" });
+    const f69Plain = getFalsifierResult(plain, "F69_RESONANCE_PEAK_BAND");
+    const f69Shaped = getFalsifierResult(shaped, "F69_RESONANCE_PEAK_BAND");
+    const f70Plain = getFalsifierResult(plain, "F70_RESONANCE_DIP_BAND");
+    const f70Shaped = getFalsifierResult(shaped, "F70_RESONANCE_DIP_BAND");
+    assert.ok(
+      shaped.features.resPeakRelDb > plain.features.resPeakRelDb + 8,
+      `peak rel ${plain.features.resPeakRelDb} -> ${shaped.features.resPeakRelDb}`
+    );
+    assert.ok(
+      shaped.features.resDipDepthDb > plain.features.resDipDepthDb + 4,
+      `dip depth ${plain.features.resDipDepthDb} -> ${shaped.features.resDipDepthDb}`
+    );
+    assert.ok(f69Shaped.score > f69Plain.score + 0.15, `F69 ${f69Plain.score} -> ${f69Shaped.score}`);
+    assert.ok(f70Shaped.score > f70Plain.score + 0.1, `F70 ${f70Plain.score} -> ${f70Shaped.score}`);
+    for (const id of ["F31_PRESSED_STRAIN", "F35_SYNTHETIC_TUBE_FLATNESS", "F40_SYMMETRIC_GLOTTAL_SPIKE"]) {
+      assert.ok(DEFAULT_FALSIFIERS.some((f) => f.id === id), id);
+    }
+
+    const cmp = formatCompareForLLM({
+      a: { label: "before", verdict: "REJECTED_UNKAWAII", triggeredCount: 1 },
+      b: { label: "after", verdict: "SURVIVED_KAWAII_CANDIDATE", triggeredCount: 0 },
+      deltas: [
+        {
+          id: "F38_SPECTRUM_PEAK_DULLNESS",
+          aScore: 0.82,
+          bScore: 0.12,
+          deltaBMinusA: -0.7,
+          aTriggered: true,
+          bTriggered: false,
+        },
+      ],
+    });
+    assert.match(cmp, /F38_SPECTRUM_PEAK_DULLNESS/);
+    assert.match(cmp, /excluded from improvement evidence/);
   });
 });

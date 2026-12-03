@@ -1,11 +1,11 @@
 /**
- * src/falsifiers/index.mjs — 64-Axis "Unkawaii" Falsifier Registry
+ * src/falsifiers/index.mjs — 70-Axis "Unkawaii" Falsifier Registry
  *
  * Exports:
  *   - ORIGINAL_6_FALSIFIERS: F1–F6 (v0.1 backward-compatible core)
- *   - DEFAULT_FALSIFIERS:    F1–F64 in exact numerical order
+ *   - DEFAULT_FALSIFIERS:    F1–F70 in exact numerical order
  *   - ORTHOGONAL_AXES:       Axes confirmed neither kawaii nor unkawaii (freedom-of-expression map)
- *   - TOOLBOX_FALSIFIERS:    F7–F64 excluding ORTHOGONAL_AXES (diagnostic/toolbox axes)
+ *   - TOOLBOX_FALSIFIERS:    F7–F70 excluding ORTHOGONAL_AXES (diagnostic/toolbox axes)
  *   - createFalsifiers(thresholdOverrides = {}, baseFalsifiers = DEFAULT_FALSIFIERS)
  *
  * Zero external dependencies. Pure ES Module.
@@ -19,6 +19,7 @@ import { SPATIAL_FALSIFIERS } from "./spatial.mjs";
 import { DYNAMICS_FALSIFIERS } from "./dynamics.mjs";
 import { ACOUSTICS_FALSIFIERS } from "./acoustics.mjs";
 import { FATIGUE_FALSIFIERS } from "./fatigue.mjs";
+import { MEASURE_FALSIFIERS } from "./measure.mjs";
 
 export { ORIGINAL_6_FALSIFIERS };
 
@@ -31,7 +32,8 @@ export const DEFAULT_FALSIFIERS = Object.freeze([
   ...SPECTRAL_EXTRA_FALSIFIERS,   // F31–F40
   ...DYNAMICS_FALSIFIERS,         // F41–F48
   ...ACOUSTICS_FALSIFIERS,        // F49–F56
-  ...FATIGUE_FALSIFIERS,          // F57–F64
+  ...FATIGUE_FALSIFIERS,          // F57–F65
+  ...MEASURE_FALSIFIERS,          // F66–F70
 ]);
 
 /**

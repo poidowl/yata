@@ -2,6 +2,7 @@
 // Zero external dependencies. Pure ES Module.
 
 import { clamp, finite, normalizeProfile, normalizeReport } from "./png_encoder.mjs";
+import { IMPROVEMENT_EXCLUDED_IDS } from "../falsifiers/gate.mjs";
 
 const SPARK_ASCII = [" ", ".", ":", "-", "=", "+", "*", "#"];
 const SPARK_UNICODE = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
@@ -805,17 +806,22 @@ export function renderTextDiff(profileA, profileB, reportA = null, reportB = nul
   const added = [];
   const fixed = [];
   const both = [];
+  const excludedFromImprovement = [];
+  const improvementExcluded = new Set(IMPROVEMENT_EXCLUDED_IDS);
   for (const id of allIds) {
     const a = mapA.get(id);
     const b = mapB.get(id);
     const tA = Boolean(a?.triggered);
     const tB = Boolean(b?.triggered);
     if (!tA && tB) added.push({ id, a, b });
-    else if (tA && !tB) fixed.push({ id, a, b });
-    else if (tA && tB) both.push({ id, a, b });
+    else if (tA && !tB) {
+      // A cleared tokiko-derived axis (F38) is not evidence that B improved.
+      if (improvementExcluded.has(id)) excludedFromImprovement.push({ id, a, b });
+      else fixed.push({ id, a, b });
+    } else if (tA && tB) both.push({ id, a, b });
   }
 
-  if (added.length === 0 && fixed.length === 0 && both.length === 0) {
+  if (added.length === 0 && fixed.length === 0 && both.length === 0 && excludedFromImprovement.length === 0) {
     lines.push("FALSIFIER DIFF: Both A and B have 0 triggered falsifiers.");
   } else {
     if (added.length > 0) {
@@ -835,6 +841,14 @@ export function renderTextDiff(profileA, profileB, reportA = null, reportB = nul
         );
       }
       if (fixed.length > 5) lines.push(`  ... +${fixed.length - 5} more`);
+    }
+    if (excludedFromImprovement.length > 0) {
+      lines.push(`EXCLUDED FROM IMPROVEMENT (${excludedFromImprovement.length}):`);
+      for (const item of excludedFromImprovement) {
+        lines.push(
+          `  ~ ${item.id} ${fmtNum(item.a?.score ?? 0, 2)}->${fmtNum(item.b?.score ?? 0, 2)} | tokiko-derived; clearing this axis is not evidence of improvement`
+        );
+      }
     }
     if (both.length > 0) {
       lines.push(`BOTH TRIGGERED (${both.length}):`);

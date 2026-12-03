@@ -12,7 +12,7 @@
 
 import { extractFeatures, extractAudioProfile } from "./features.mjs";
 import { ORIGINAL_6_FALSIFIERS, DEFAULT_FALSIFIERS } from "./falsifiers/index.mjs";
-import { QUARANTINED, TOKIKO_DERIVED, GATE_SET } from "./falsifiers/gate.mjs";
+import { QUARANTINED, TOKIKO_DERIVED, GATE_SET, IMPROVEMENT_EXCLUDED_IDS } from "./falsifiers/gate.mjs";
 
 const CORE_FALSIFIER_IDS = new Set(ORIGINAL_6_FALSIFIERS.map((f) => f.id));
 
@@ -451,6 +451,16 @@ export function formatForLLM(report, opts = { verbose: false }) {
   return lines.join("\n");
 }
 
+const IMPROVEMENT_EXCLUDED_ID_SET = new Set(IMPROVEMENT_EXCLUDED_IDS);
+
+function improvementExclusionTag(delta) {
+  if (!delta || !IMPROVEMENT_EXCLUDED_ID_SET.has(delta.id)) return "";
+  const cleared = Boolean(delta.aTriggered) && delta.bTriggered === false;
+  const softer = delta.deltaBMinusA !== null && delta.deltaBMinusA < 0;
+  if (!cleared && !softer) return "";
+  return " [excluded from improvement evidence; tokiko-derived]";
+}
+
 /**
  * Token-efficient LLM comparison formatter.
  *
@@ -475,7 +485,7 @@ export function formatCompareForLLM(cmp, opts = { verbose: false }) {
       const sign = d.deltaBMinusA !== null && d.deltaBMinusA > 0 ? "+" : "";
       const deltaStr = d.deltaBMinusA !== null ? `${sign}${d.deltaBMinusA}` : "n/a";
       lines.push(
-        `  - ${d.id}: A=${d.aScore ?? "n/a"}${d.aTriggered ? "*" : ""} -> B=${d.bScore ?? "n/a"}${d.bTriggered ? "*" : ""} (${deltaStr})`
+        `  - ${d.id}: A=${d.aScore ?? "n/a"}${d.aTriggered ? "*" : ""} -> B=${d.bScore ?? "n/a"}${d.bTriggered ? "*" : ""} (${deltaStr})${improvementExclusionTag(d)}`
       );
     }
     return lines.join("\n");
@@ -497,7 +507,7 @@ export function formatCompareForLLM(cmp, opts = { verbose: false }) {
       const sign = d.deltaBMinusA !== null && d.deltaBMinusA > 0 ? "+" : "";
       const deltaStr = d.deltaBMinusA !== null ? `${sign}${d.deltaBMinusA}` : "n/a";
       lines.push(
-        `  - ${d.id}: A=${d.aScore ?? "n/a"}${d.aTriggered ? "*" : ""} -> B=${d.bScore ?? "n/a"}${d.bTriggered ? "*" : ""} (${deltaStr})`
+        `  - ${d.id}: A=${d.aScore ?? "n/a"}${d.aTriggered ? "*" : ""} -> B=${d.bScore ?? "n/a"}${d.bTriggered ? "*" : ""} (${deltaStr})${improvementExclusionTag(d)}`
       );
     }
     const quiet = deltas.length - notable.length;
