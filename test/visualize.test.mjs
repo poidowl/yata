@@ -233,6 +233,52 @@ describe("M3: LLM Audio Vision (Text / SVG / PNG)", () => {
     assert.ok(/[^\x00-\x7f]/.test(diffUnicode));
   });
 
+  it("does not treat a cleared F38 as an improvement", () => {
+    const prof = extractAudioProfile(new Float32Array(SR * 0.3), SR);
+    const axis = {
+      id: "F38_SPECTRUM_PEAK_DULLNESS",
+      name: "Broad Dull Spectral Skirt",
+      domain: "hollowness",
+      evidence: "specKurtMean=40",
+      threshold: 0.5,
+    };
+    const other = {
+      id: "F1_HARSH_EDGE",
+      name: "Sharp Edge",
+      domain: "aggression",
+      evidence: "attack",
+      threshold: 0.4,
+    };
+    const repA = {
+      label: "before",
+      verdict: "REJECTED_UNKAWAII",
+      triggeredCount: 2,
+      totalFalsifiers: 2,
+      falsifiers: [
+        { ...axis, triggered: true, score: 0.8 },
+        { ...other, triggered: true, score: 0.7 },
+      ],
+    };
+    const repB = {
+      label: "after",
+      verdict: "REJECTED_UNKAWAII",
+      triggeredCount: 0,
+      totalFalsifiers: 2,
+      falsifiers: [
+        { ...axis, triggered: false, score: 0.1 },
+        { ...other, triggered: false, score: 0.1 },
+      ],
+    };
+    const diff = renderTextDiff(prof, prof, repA, repB, { charset: "ascii" });
+    const fixedBlock = diff.split("EXCLUDED FROM IMPROVEMENT")[0];
+    assert.match(fixedBlock, /FIXED IN B \(1\)/);
+    assert.match(fixedBlock, /F1_HARSH_EDGE/);
+    assert.doesNotMatch(fixedBlock, /F38_SPECTRUM_PEAK_DULLNESS/);
+    assert.match(diff, /EXCLUDED FROM IMPROVEMENT \(1\)/);
+    assert.match(diff, /F38_SPECTRUM_PEAK_DULLNESS/);
+    assert.match(diff, /not evidence of improvement/);
+  });
+
   it("handles silence, ultra-short audio, and null report gracefully without NaN", () => {
     const silenceProf = extractAudioProfile(new Float32Array(SR * 0.2), SR);
     const shortProf = extractAudioProfile(new Float32Array(Math.round(SR * 0.015)), SR);

@@ -23,3 +23,7 @@ export const TOKIKO_DERIVED = Object.freeze({
   F37_DECOUPLED_HF_EXCITER: {"tokikoFires":6,"tokikoN":9,"gateFires":0,"gateN":11},
   F38_SPECTRUM_PEAK_DULLNESS: {"tokikoFires":7,"tokikoN":9,"gateFires":0,"gateN":11},
 });
+
+// Policy, not a generated gate statistic. F38 is tokiko-derived and can clear when
+// the attack slows. That disappearance is not evidence the sound improved.
+export const IMPROVEMENT_EXCLUDED_IDS = Object.freeze(["F38_SPECTRUM_PEAK_DULLNESS"]);

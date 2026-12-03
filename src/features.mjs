@@ -174,6 +174,71 @@ function analyzeMainsHum(samples, sampleRate) {
 }
 
 /**
+ * Frames that are a short local spike (width at 70% of the peak under 80ms,
+ * which is a ~30ms waveform spike after the 25ms RMS frame, and at least 1.6×
+ * the loudest nearby frame). Used so an early nasal peak cannot own the tail
+ * amplitude reference.
+ */
+function shortPeakMask(frames) {
+  const mask = new Uint8Array(frames.length);
+  if (frames.length < 5) return mask;
+  const dt = Math.max(1e-4, frames[1].timeSec - frames[0].timeSec);
+  const half = Math.max(2, Math.round(0.08 / dt));
+  for (let i = 1; i + 1 < frames.length; i++) {
+    const r = frames[i].rms;
+    if (!(r >= frames[i - 1].rms && r >= frames[i + 1].rms) || r < 1e-4) continue;
+    const level = r * 0.7;
+    let left = i;
+    while (left > 0 && frames[left - 1].rms >= level) left--;
+    let right = i;
+    while (right + 1 < frames.length && frames[right + 1].rms >= level) right++;
+    const widthSec = frames[right].timeSec - frames[left].timeSec;
+    // 25ms RMS frames smear a ~30ms nasal spike out to ~60–80ms.
+    if (widthSec > 0.08) continue;
+    const neigh = [];
+    const j0 = Math.max(0, i - half);
+    const j1 = Math.min(frames.length - 1, i + half);
+    for (let j = j0; j <= j1; j++) {
+      if (j < left || j > right) neigh.push(frames[j].rms);
+    }
+    if (neigh.length < 2) continue;
+    let neighMax = 0;
+    for (let k = 0; k < neigh.length; k++) if (neigh[k] > neighMax) neighMax = neigh[k];
+    // Median is ~0 when the spike sits in a pause, which hid の/ね peaks.
+    // Compare with the loudest nearby frame outside the spike instead.
+    if (r >= Math.max(neighMax, 1e-4) * 1.6) {
+      for (let j = left; j <= right; j++) mask[j] = 1;
+    }
+  }
+  return mask;
+}
+
+/**
+ * Tail reference level. Identical to maxRms unless a short peak (not in the
+ * final 180ms) is what holds the global maximum. Smoothing that peak then
+ * cannot slide the 65% line down onto a pre-existing ending.
+ */
+function resolveTailRefRms(frames, maxRms) {
+  if (!frames.length || !(maxRms > 1e-8)) return maxRms;
+  const mask = shortPeakMask(frames);
+  const lastT = frames[frames.length - 1].timeSec;
+  let owns = false;
+  let bodyMax = 0;
+  let bodyN = 0;
+  for (let i = 0; i < frames.length; i++) {
+    const nearEnd = lastT - frames[i].timeSec <= 0.18;
+    const rms = frames[i].rms;
+    if (mask[i] && !nearEnd && rms >= maxRms * 0.98) owns = true;
+    if (!mask[i] || nearEnd) {
+      bodyN++;
+      if (rms > bodyMax) bodyMax = rms;
+    }
+  }
+  if (owns && bodyN >= 3 && bodyMax >= maxRms * 0.2 && bodyMax < maxRms * 0.98) return bodyMax;
+  return maxRms;
+}
+
+/**
  * Core single-pass STFT + frame analysis shared by extractAudioProfile and extractFeatures.
  */
 function runCoreAnalysis(samplesInput, sampleRateInput, opts = {}) {
@@ -323,6 +388,17 @@ function runCoreAnalysis(samplesInput, sampleRateInput, opts = {}) {
   const b8000 = binOf(8000);
   const b10000 = binOf(10000);
   const b11000 = binOf(11000);
+  const b500 = binOf(500);
+  const b1500 = binOf(1500);
+  const b1800 = binOf(1800);
+  const b3000 = binOf(3000);
+  const b3800 = binOf(3800);
+  const b4200 = binOf(4200);
+  const b4600 = binOf(4600);
+  const b4700 = binOf(4700);
+  const b5200 = binOf(5200);
+  const b5400 = binOf(5400);
+  const b6200 = binOf(6200);
   const aliasStartBin = sampleRate > 16000 ? b8000 : Math.max(1, Math.floor((halfBins - 1) * 0.7));
   const minDomBin = Math.max(1, Math.ceil(50 / binHz));
 
@@ -528,6 +604,25 @@ function runCoreAnalysis(samplesInput, sampleRateInput, opts = {}) {
     const hiBand2800_11000Db =
       10 * Math.log10((powPrefix[b11000 + 1] - powPrefix[b2800]) / band80_11kPow + 1e-9);
 
+    // F66–F70 measurement bands (power density, so unequal widths stay comparable)
+    const dens = (loBin, hiBin) => {
+      const a = Math.max(1, Math.min(halfBins - 1, loBin));
+      const b = Math.max(a, Math.min(halfBins - 1, hiBin));
+      const width = Math.max(1, b - a + 1);
+      return Math.max(0, powPrefix[b + 1] - powPrefix[a]) / width;
+    };
+    const hfAbove3kDb = 10 * Math.log10(dens(b3000, b8000) + 1e-18);
+    const refDens = dens(b500, b1500);
+    const relToRef = (d) => 10 * Math.log10((d + 1e-18) / (refDens + 1e-18));
+    const peakDens = dens(b2800, b3800);
+    const dipDens = dens(b4700, b5200);
+    const peakShoulder = 0.5 * (dens(b1800, b2500) + dens(b4000, b4500));
+    const dipShoulder = 0.5 * (dens(b4200, b4600) + dens(b5400, b6200));
+    const resPeakRelDb = relToRef(peakDens);
+    const resDipRelDb = relToRef(dipDens);
+    const resPeakPromDb = 10 * Math.log10((peakDens + 1e-18) / (peakShoulder + 1e-18));
+    const resDipDepthDb = 10 * Math.log10((dipShoulder + 1e-18) / (dipDens + 1e-18));
+
     // v0.9 F38 spectral kurtosis over 80–10000 Hz
     let specKurtosis = 0;
     const band80_10kPow = powPrefix[b10000 + 1] - powPrefix[b80];
@@ -672,6 +767,11 @@ function runCoreAnalysis(samplesInput, sampleRateInput, opts = {}) {
       voicedCoreFlatness,
       rolloff99Hz,
       proximityBoomRatio,
+      hfAbove3kDb,
+      resPeakRelDb,
+      resDipRelDb,
+      resPeakPromDb,
+      resDipDepthDb,
     });
   }
 
@@ -690,7 +790,10 @@ function runCoreAnalysis(samplesInput, sampleRateInput, opts = {}) {
       Math.abs(frames[i + 1].rms - 2 * frames[i].rms + frames[i - 1].rms) / normMaxRms;
   }
 
-  // Tail window (exact v0.1 formula) + EOF truncation guard (raw final-15ms PCM energy)
+  // Tail window (v0.1 formula, plus a short-peak guard). A nasal spike that owns
+  // maxRms must not set the 65% line: smoothing it would move the reference later
+  // and reclassify a pre-existing ending as a chop. Signals with no such spike
+  // keep maxRms, so the v0.1 tail number is unchanged.
   let tailDecaySec = 0;
   let tailStartSec = 0;
   let tailEndSec = 0;
@@ -706,9 +809,10 @@ function runCoreAnalysis(samplesInput, sampleRateInput, opts = {}) {
     if (tailEndRms >= activeThresh) {
       tailTruncatedAtEof = 1;
     }
+    const tailRefRms = resolveTailRefRms(frames, maxRms);
     let highIdx = lastActive;
     for (let i = lastActive; i >= activeIndices[0]; i--) {
-      if (frames[i].rms >= maxRms * 0.65) {
+      if (frames[i].rms >= tailRefRms * 0.65) {
         highIdx = i;
         break;
       }
@@ -956,6 +1060,223 @@ function runCoreAnalysis(samplesInput, sampleRateInput, opts = {}) {
  */
 export function extractAudioProfile(samples, sampleRate, opts = {}) {
   return runCoreAnalysis(samples, sampleRate, opts).profile;
+}
+
+function medianOf(sorted) {
+  if (!sorted.length) return 0;
+  const mid = sorted.length >> 1;
+  if (sorted.length % 2) return sorted[mid];
+  return 0.5 * (sorted[mid - 1] + sorted[mid]);
+}
+
+/**
+ * F66–F70 scalars. Rise time ignores the single sharpest onset. Burst contrast
+ * keeps the softest burst, not a later boundary maximum.
+ */
+function computePhraseMeasures(norm, sampleRate, frames, frameExtras, maxRms) {
+  const empty = {
+    voiceAttackMs: 0,
+    voiceAttackCount: 0,
+    voiceAttackSharpestMs: 0,
+    voiceAttackTimeSec: 0,
+    burstVowelHfDeltaDb: 0,
+    burstVowelHfCount: 0,
+    burstVowelHfTimeSec: 0,
+    nasalPeakPromDb: 0,
+    nasalPeakCount: 0,
+    nasalPeakTimeSec: 0,
+    resPeakRelDb: 0,
+    resPeakPromDb: 0,
+    resDipRelDb: 0,
+    resDipDepthDb: 0,
+    resBandCount: 0,
+  };
+  if (!norm || norm.length < 32 || !frames.length || frameExtras.length !== frames.length) return empty;
+
+  const rises = [];
+  if (sampleRate >= 1000 && norm.length >= sampleRate * 0.05) {
+    const win = Math.max(1, Math.round(sampleRate * 0.005));
+    const hop = Math.max(1, Math.round(sampleRate * 0.002));
+    const env = [];
+    const times = [];
+    for (let i = 0; i + win <= norm.length; i += hop) {
+      let s = 0;
+      const end = i + win;
+      for (let j = i; j < end; j++) {
+        const x = norm[j];
+        s += x * x;
+      }
+      env.push(Math.sqrt(s / win));
+      times.push((i + win * 0.5) / sampleRate);
+    }
+    let envMax = 0;
+    for (let i = 0; i < env.length; i++) if (env[i] > envMax) envMax = env[i];
+    const dt = hop / sampleRate;
+    const minGap = Math.max(1, Math.round(0.06 / dt));
+    const lookback = Math.max(1, Math.round(0.28 / dt));
+    let lastPeak = -minGap;
+    if (envMax >= 1e-4) {
+      for (let i = 2; i + 2 < env.length; i++) {
+        if (i - lastPeak < minGap) continue;
+        const e = env[i];
+        if (e < envMax * 0.22) continue;
+        if (!(e > env[i - 1] && e >= env[i + 1] && e > env[i - 2] && e >= env[i + 2])) continue;
+        let v = i;
+        const minIdx = Math.max(0, i - lookback);
+        while (v > minIdx && env[v - 1] < env[v]) v--;
+        const valley = env[v];
+        const span = e - valley;
+        if (span < envMax * 0.18) continue;
+        const lo = valley + 0.1 * span;
+        const hi = valley + 0.9 * span;
+        let i10 = v;
+        let i90 = i;
+        for (let k = v; k <= i; k++) {
+          if (env[k] >= lo) {
+            i10 = k;
+            break;
+          }
+        }
+        for (let k = v; k <= i; k++) {
+          if (env[k] >= hi) {
+            i90 = k;
+            break;
+          }
+        }
+        const riseMs = Math.max(0, (times[i90] - times[i10]) * 1000);
+        if (riseMs < 1 || riseMs > 250) continue;
+        rises.push({ ms: riseMs, t: times[i] });
+        lastPeak = i;
+      }
+    }
+  }
+
+  let voiceAttackMs = 0;
+  let voiceAttackCount = 0;
+  let voiceAttackSharpestMs = 0;
+  let voiceAttackTimeSec = 0;
+  if (rises.length) {
+    const byRise = rises.slice().sort((a, b) => a.ms - b.ms);
+    voiceAttackSharpestMs = byRise[0].ms;
+    const kept = rises.length >= 3 ? byRise.slice(1) : byRise;
+    const ms = kept.map((r) => r.ms).sort((a, b) => a - b);
+    voiceAttackMs = medianOf(ms);
+    voiceAttackCount = kept.length;
+    voiceAttackTimeSec = kept[kept.length >> 1].t;
+  }
+
+  const bursts = [];
+  for (let i = 2; i + 2 < frames.length; i++) {
+    const hf = frameExtras[i].hfAbove3kDb;
+    if (!(hf > frameExtras[i - 1].hfAbove3kDb && hf >= frameExtras[i + 1].hfAbove3kDb)) continue;
+    if (frames[i].voiced) continue;
+    // A burst 20 dB under the loudest later boundary is still a burst. Do not
+    // gate on the global maximum or that boundary hides it.
+    if (frames[i].rms < 0.008) continue;
+    if (hf < frameExtras[i - 1].hfAbove3kDb + 1.5) continue;
+    const t0 = frames[i].timeSec;
+    let vSum = 0;
+    let vN = 0;
+    for (let j = i + 1; j < frames.length; j++) {
+      const dtj = frames[j].timeSec - t0;
+      if (dtj > 0.12) break;
+      if (dtj >= 0.015 && frames[j].voiced && frames[j].rms >= frames[i].rms * 0.25) {
+        vSum += frameExtras[j].hfAbove3kDb;
+        vN++;
+      }
+    }
+    if (vN < 2) continue;
+    bursts.push({ t: t0, deltaDb: hf - vSum / vN });
+  }
+  let burstVowelHfDeltaDb = 0;
+  let burstVowelHfCount = 0;
+  let burstVowelHfTimeSec = 0;
+  if (bursts.length) {
+    let soft = bursts[0];
+    for (const b of bursts) if (b.deltaDb < soft.deltaDb) soft = b;
+    burstVowelHfDeltaDb = soft.deltaDb;
+    burstVowelHfCount = bursts.length;
+    burstVowelHfTimeSec = soft.t;
+  }
+
+  const nasals = [];
+  const dtFrame = frames.length >= 2 ? Math.max(1e-4, frames[1].timeSec - frames[0].timeSec) : 0.01;
+  const nasalHalf = Math.max(2, Math.round(0.12 / dtFrame));
+  for (let i = 2; i + 2 < frames.length; i++) {
+    const r = frames[i].rms;
+    if (!(r > frames[i - 1].rms && r >= frames[i + 1].rms && r > frames[i - 2].rms && r >= frames[i + 2].rms)) {
+      continue;
+    }
+    if (!frames[i].voiced || frames[i].spectralCentroidHz > 1800) continue;
+    if (r < Math.max(0.03, maxRms * 0.2)) continue;
+    const level = r * 0.7;
+    let left = i;
+    while (left > 0 && frames[left - 1].rms >= level) left--;
+    let right = i;
+    while (right + 1 < frames.length && frames[right + 1].rms >= level) right++;
+    const widthSec = frames[right].timeSec - frames[left].timeSec;
+    if (widthSec > 0.08) continue;
+    const neigh = [];
+    const j0 = Math.max(0, i - nasalHalf);
+    const j1 = Math.min(frames.length - 1, i + nasalHalf);
+    for (let j = j0; j <= j1; j++) {
+      if (j < left || j > right) neigh.push(frames[j].rms);
+    }
+    if (neigh.length < 3) continue;
+    const loud = [];
+    for (let k = 0; k < neigh.length; k++) if (neigh[k] >= 0.02) loud.push(neigh[k]);
+    const refPool = loud.length >= 2 ? loud : neigh;
+    refPool.sort((a, b) => a - b);
+    const med = refPool[refPool.length >> 1];
+    if (!(med > 1e-4)) continue;
+    const promDb = 20 * Math.log10(r / med);
+    if (promDb < 1) continue;
+    nasals.push({ t: frames[i].timeSec, promDb });
+  }
+  let nasalPeakPromDb = 0;
+  let nasalPeakCount = 0;
+  let nasalPeakTimeSec = 0;
+  if (nasals.length) {
+    let best = nasals[0];
+    for (const p of nasals) if (p.promDb > best.promDb) best = p;
+    nasalPeakPromDb = best.promDb;
+    nasalPeakCount = nasals.length;
+    nasalPeakTimeSec = best.t;
+  }
+
+  let peakSum = 0;
+  let promSum = 0;
+  let dipRelSum = 0;
+  let dipDepthSum = 0;
+  let resN = 0;
+  for (let i = 0; i < frames.length; i++) {
+    if (!frames[i].voiced || frames[i].rms < Math.max(0.03, maxRms * 0.2)) continue;
+    const ex = frameExtras[i];
+    if (!Number.isFinite(ex.resPeakRelDb) || !Number.isFinite(ex.resDipDepthDb)) continue;
+    peakSum += ex.resPeakRelDb;
+    promSum += ex.resPeakPromDb;
+    dipRelSum += ex.resDipRelDb;
+    dipDepthSum += ex.resDipDepthDb;
+    resN++;
+  }
+
+  return {
+    voiceAttackMs,
+    voiceAttackCount,
+    voiceAttackSharpestMs,
+    voiceAttackTimeSec,
+    burstVowelHfDeltaDb,
+    burstVowelHfCount,
+    burstVowelHfTimeSec,
+    nasalPeakPromDb,
+    nasalPeakCount,
+    nasalPeakTimeSec,
+    resPeakRelDb: resN ? peakSum / resN : 0,
+    resPeakPromDb: resN ? promSum / resN : 0,
+    resDipRelDb: resN ? dipRelSum / resN : 0,
+    resDipDepthDb: resN ? dipDepthSum / resN : 0,
+    resBandCount: resN,
+  };
 }
 
 /**
@@ -1880,6 +2201,9 @@ export function extractFeatures(samples, sampleRate, opts = {}) {
   // --- v0.6 Breath & Pause Profile ---
   const breath = computeBreathPauseProfile(frames, durationSec);
 
+  // --- F66–F70 measurement axes (rise, burst-vs-vowel, nasal spike, resonance bands) ---
+  const phrase = computePhraseMeasures(core.norm, core.sampleRate, frames, frameExtras, maxRms);
+
   // --- v0.12 Pure-JS Mathematical Lenses (non-veto) ---
   const bico = computeBicoherence(core.norm, core.sampleRate, frames, hopSec);
   const scat = computeScatteringTexture(dbMat, frames, hopSec);
@@ -2037,6 +2361,23 @@ export function extractFeatures(samples, sampleRate, opts = {}) {
     // === v0.11 High-Frequency Auditory-Filter Phase Graininess (F65) ===
     hfBandWaveKurt: roundTo(hfBandWaveKurt, 3),
     hfBandWaveKurtCount,
+
+    // === Measurement axes (F66–F70) ===
+    voiceAttackMs: roundTo(phrase.voiceAttackMs, 1),
+    voiceAttackCount: phrase.voiceAttackCount,
+    voiceAttackSharpestMs: roundTo(phrase.voiceAttackSharpestMs, 1),
+    voiceAttackTimeSec: roundTo(phrase.voiceAttackTimeSec, 3),
+    burstVowelHfDeltaDb: roundTo(phrase.burstVowelHfDeltaDb, 2),
+    burstVowelHfCount: phrase.burstVowelHfCount,
+    burstVowelHfTimeSec: roundTo(phrase.burstVowelHfTimeSec, 3),
+    nasalPeakPromDb: roundTo(phrase.nasalPeakPromDb, 2),
+    nasalPeakCount: phrase.nasalPeakCount,
+    nasalPeakTimeSec: roundTo(phrase.nasalPeakTimeSec, 3),
+    resPeakRelDb: roundTo(phrase.resPeakRelDb, 2),
+    resPeakPromDb: roundTo(phrase.resPeakPromDb, 2),
+    resDipRelDb: roundTo(phrase.resDipRelDb, 2),
+    resDipDepthDb: roundTo(phrase.resDipDepthDb, 2),
+    resBandCount: phrase.resBandCount,
 
     // === v0.12 Pure-JS Mathematical Lenses (non-veto) ===
     bicoherenceMean: roundTo(bico.bicoherenceMean, 4),
@@ -2299,10 +2640,11 @@ export function computeVoiceCompass(frames, features = null, breathProfile = nul
   let tailDecaySec = Number.isFinite(feat.tailDecaySec) ? Math.max(0, feat.tailDecaySec) : 0;
   if (!Number.isFinite(feat.tailDecaySec) && activeFrames.length >= 3) {
     const lastAct = activeFrames[activeFrames.length - 1];
+    const tailRefRms = resolveTailRefRms(fList, maxRms);
     let highTime = lastAct.timeSec;
-    for (let i = activeFrames.length - 1; i >= 0; i--) {
-      if (finite(activeFrames[i].rms, 0) >= maxRms * 0.65) {
-        highTime = finite(activeFrames[i].timeSec, lastAct.timeSec);
+    for (let i = fList.length - 1; i >= 0; i--) {
+      if (finite(fList[i].rms, 0) >= tailRefRms * 0.65) {
+        highTime = finite(fList[i].timeSec, lastAct.timeSec);
         break;
       }
     }

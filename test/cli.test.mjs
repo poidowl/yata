@@ -55,7 +55,7 @@ describe("M4A: Root Facade Exports & CLI", () => {
       assert.ok(name in yata && yata[name] !== undefined, `Missing export: ${name}`);
     }
     assert.equal(yata.ORIGINAL_6_FALSIFIERS.length, 6);
-    assert.equal(yata.DEFAULT_FALSIFIERS.length, 65);
+    assert.equal(yata.DEFAULT_FALSIFIERS.length, 70);
   });
 
   it("supports single-file analysis with --format, --falsifiers, --view, --zoom, --charset, --svg, --png", () => {
@@ -80,7 +80,7 @@ describe("M4A: Root Facade Exports & CLI", () => {
       assert.equal(jsonRes.status, 0, jsonRes.stderr);
       const parsed = JSON.parse(jsonRes.stdout);
       assert.equal(parsed.verdict, "SURVIVED_KAWAII_CANDIDATE");
-      assert.equal(parsed.totalFalsifiers, 65);
+      assert.equal(parsed.totalFalsifiers, 70);
 
       const coreRes = runCli([posPath, "--falsifiers", "core", "--format", "json"]);
       assert.equal(coreRes.status, 0, coreRes.stderr);
@@ -116,7 +116,7 @@ describe("M4A: Root Facade Exports & CLI", () => {
       const cmpJson = runCli(["--compare", aPath, bPath, "--format", "json"]);
       assert.equal(cmpJson.status, 0, cmpJson.stderr);
       const parsed = JSON.parse(cmpJson.stdout);
-      assert.equal(parsed.deltas.length, 65);
+      assert.equal(parsed.deltas.length, 70);
 
       const diffRes = runCli(["--diff", aPath, bPath, "--svg", svgOut, "--png", pngOut]);
       assert.equal(diffRes.status, 0, diffRes.stderr);
@@ -134,7 +134,7 @@ describe("M4A: Root Facade Exports & CLI", () => {
 
     const listJson = runCli(["--list-falsifiers", "--format", "json"]);
     assert.equal(listJson.status, 0, listJson.stderr);
-    assert.equal(JSON.parse(listJson.stdout).length, 65);
+    assert.equal(JSON.parse(listJson.stdout).length, 70);
 
     const discLlm = runCli(["--discover"]);
     assert.equal(discLlm.status, 0, discLlm.stderr);
