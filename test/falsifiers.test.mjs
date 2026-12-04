@@ -130,10 +130,10 @@ function getFalsifierResult(report, id) {
   return found;
 }
 
-describe("M2: 70-Axis Falsifier Registry & Report Engine", () => {
-  it("exports ORIGINAL_6_FALSIFIERS (6) and DEFAULT_FALSIFIERS (70) in exact F1..F70 order with unique IDs", () => {
+describe("M2: 74-Axis Falsifier Registry & Report Engine", () => {
+  it("exports ORIGINAL_6_FALSIFIERS (6) and DEFAULT_FALSIFIERS (74) in exact F1..F74 order with unique IDs", () => {
     assert.equal(ORIGINAL_6_FALSIFIERS.length, 6);
-    assert.equal(DEFAULT_FALSIFIERS.length, 70);
+    assert.equal(DEFAULT_FALSIFIERS.length, 74);
 
     const expectedCoreIds = [
       "F1_HARSH_EDGE",
@@ -149,7 +149,7 @@ describe("M2: 70-Axis Falsifier Registry & Report Engine", () => {
     );
 
     const seen = new Set();
-    for (let i = 0; i < 70; i++) {
+    for (let i = 0; i < 74; i++) {
       const f = DEFAULT_FALSIFIERS[i];
       assert.ok(f.id.startsWith(`F${i + 1}_`), `Index ${i} expected F${i + 1}_*, got ${f.id}`);
       assert.equal(typeof f.domain, "string");
@@ -173,12 +173,12 @@ describe("M2: 70-Axis Falsifier Registry & Report Engine", () => {
       assert.equal(
         rep.verdict,
         "SURVIVED_KAWAII_CANDIDATE",
-        `${item.label} should survive 0/70, but triggered: ${triggered
+        `${item.label} should survive 0/74, but triggered: ${triggered
           .map((t) => `${t.id}(score=${t.score}, ${t.evidence})`)
           .join("; ")}`
       );
       assert.equal(rep.triggeredCount, 0);
-      assert.equal(rep.totalFalsifiers, 70);
+      assert.equal(rep.totalFalsifiers, 74);
       for (const f of rep.falsifiers) {
         assert.ok(Number.isFinite(f.score) && f.score >= 0 && f.score <= 1, `${f.id} score invalid`);
       }
@@ -739,7 +739,7 @@ describe("M2: 70-Axis Falsifier Registry & Report Engine", () => {
       ["short15ms", shortClip],
     ]) {
       const rep = analyzeSamples(buf, SR, { label });
-      assert.equal(rep.totalFalsifiers, 70);
+      assert.equal(rep.totalFalsifiers, 74);
       for (const f of rep.falsifiers) {
         assert.ok(
           Number.isFinite(f.score) && f.score >= 0 && f.score <= 1,
@@ -790,7 +790,7 @@ describe("M2: 70-Axis Falsifier Registry & Report Engine", () => {
     });
 
     const cmp = compareReports(repCore, repAll);
-    assert.equal(cmp.deltas.length, 70);
+    assert.equal(cmp.deltas.length, 74);
 
     const d1 = cmp.deltas.find((d) => d.id === "F1_HARSH_EDGE");
     assert.ok(d1 && d1.aScore !== null && d1.bScore !== null && d1.deltaBMinusA !== null);
@@ -813,7 +813,7 @@ describe("M2: 70-Axis Falsifier Registry & Report Engine", () => {
     const compactClean = formatForLLM(repClean);
     const verboseClean = formatForLLM(repClean, { verbose: true });
     assert.ok(compactClean.split("\n").length <= 10, `Compact clean too long: ${compactClean.split("\n").length}`);
-    assert.ok(verboseClean.split("\n").length > 70, "Verbose dump should include all 70 falsifiers");
+    assert.ok(verboseClean.split("\n").length > 74, "Verbose dump should include all 74 falsifiers");
 
     const repBad = analyzeSamples(dc, SR, { label: "dc_bad" });
     const compactBad = formatForLLM(repBad);
@@ -1582,4 +1582,190 @@ describe("M2: 70-Axis Falsifier Registry & Report Engine", () => {
     const f3Syll = getFalsifierResult(r3SyllSharp, "F66_VOICE_ATTACK_RISE");
     assert.equal(f3Syll.triggered, true, f3Syll.evidence);
   });
+  it("legato mirror axes (F71-F74): formant seam, P75 C->V handoff, sonorant gate cliff, and post-AGC sway", () => {
+    // 1. F71_PHONEME_SEAM_STEP: smooth 65ms formant glide vs instant staircase formant steps
+    const synthFormantSeq = (glideSec) => {
+      const dur = 1.35;
+      const n = Math.round(SR * dur);
+      const s = new Float32Array(n);
+      const targets = [
+        [750, 1250],
+        [320, 2350],
+        [480, 950],
+        [620, 1850],
+        [340, 2250],
+        [740, 1220],
+      ];
+      const segDur = dur / targets.length;
+      let ph0 = 0;
+      for (let i = 0; i < n; i++) {
+        const t = i / SR;
+        const env = smoothEnv(t, dur, 0.06, 0.12) * (0.82 + 0.18 * Math.sin(2 * Math.PI * 5.2 * t));
+        const pos = t / segDur;
+        const k = Math.min(targets.length - 1, Math.floor(pos));
+        const rem = (pos - k) * segDur;
+        let w = 0;
+        if (glideSec > 0 && k + 1 < targets.length && rem > segDur - glideSec) {
+          const u = (rem - (segDur - glideSec)) / glideSec;
+          w = 0.5 - 0.5 * Math.cos(Math.PI * Math.min(1, Math.max(0, u)));
+        }
+        const kNext = Math.min(targets.length - 1, k + 1);
+        const f1 = targets[k][0] * (1 - w) + targets[kNext][0] * w;
+        const f2 = targets[k][1] * (1 - w) + targets[kNext][1] * w;
+        const f0 = 235 + 18 * Math.sin(2 * Math.PI * 3.2 * t);
+        ph0 += (2 * Math.PI * f0) / SR;
+        let x = 0;
+        for (let h = 1; h <= 16; h++) {
+          const hz = f0 * h;
+          const g1 = Math.exp(-0.5 * Math.pow((hz - f1) / 110, 2));
+          const g2 = Math.exp(-0.5 * Math.pow((hz - f2) / 160, 2));
+          x += ((0.22 + 1.5 * g1 + 1.15 * g2) / Math.pow(h, 0.65)) * Math.sin(h * ph0);
+        }
+        // Step jump also introduces abrupt resonator level jump when unglided
+        const stepAmp = glideSec === 0 && k % 2 === 1 ? 0.55 : 1.0;
+        s[i] = 0.18 * env * stepAmp * x;
+      }
+      return s;
+    };
+
+    const repGlide = analyzeSamples(synthFormantSeq(0.085), SR, { label: "f71_glide" });
+    const repStep = analyzeSamples(synthFormantSeq(0.0), SR, { label: "f71_step" });
+    const f71Glide = getFalsifierResult(repGlide, "F71_PHONEME_SEAM_STEP");
+    const f71Step = getFalsifierResult(repStep, "F71_PHONEME_SEAM_STEP");
+    assert.equal(repStep.verdict, "SURVIVED_KAWAII_CANDIDATE", "F71 must remain non-veto under core_veto");
+    assert.equal(f71Glide.triggered, false, f71Glide.evidence);
+    assert.equal(f71Step.triggered, true, f71Step.evidence);
+    assert.ok(f71Step.score > f71Glide.score + 0.25, `${f71Glide.score} -> ${f71Step.score}`);
+
+    // 2. F72_CV_HANDOFF_DISTRIBUTION: 1 soft burst + 3 sharp bursts (fools F67 min, caught by F72 P75!)
+    const synthMultiBursts = (sharpAmp) => {
+      const dur = 1.25;
+      const n = Math.round(SR * dur);
+      const s = new Float32Array(n);
+      const rand = mulberry32(42);
+      const amps = [0.06, sharpAmp, sharpAmp, sharpAmp];
+      const starts = [0.08, 0.36, 0.64, 0.92];
+      for (let idx = 0; idx < 4; idx++) {
+        const bStart = starts[idx];
+        let prev = 0;
+        for (let i = Math.round(bStart * SR); i < Math.round((bStart + 0.016) * SR); i++) {
+          const w = rand() * 2 - 1;
+          const hp = w - 0.92 * prev;
+          prev = w;
+          s[i] += amps[idx] * hp;
+        }
+        const vStart = bStart + 0.032;
+        const vDur = 0.19;
+        for (let i = Math.round(vStart * SR); i < Math.min(n, Math.round((vStart + vDur) * SR)); i++) {
+          const u = (i / SR - vStart) / vDur;
+          const e = Math.sin(Math.PI * u);
+          const ph = 2 * Math.PI * 270 * (i / SR);
+          let vSig = 0;
+          for (let h = 1; h <= 16; h++) vSig += (1 / Math.pow(h, 0.9)) * Math.sin(h * ph);
+          s[i] += 0.24 * e * vSig;
+        }
+      }
+      return s;
+    };
+
+    const repMixedSharp = analyzeSamples(synthMultiBursts(0.55), SR, { label: "f72_mixed_sharp" });
+    const repAllCushioned = analyzeSamples(synthMultiBursts(0.06), SR, { label: "f72_all_soft" });
+    const f67Mixed = getFalsifierResult(repMixedSharp, "F67_BURST_VOWEL_HF_CONTRAST");
+    const f72Mixed = getFalsifierResult(repMixedSharp, "F72_CV_HANDOFF_DISTRIBUTION");
+    const f72Soft = getFalsifierResult(repAllCushioned, "F72_CV_HANDOFF_DISTRIBUTION");
+    assert.equal(f67Mixed.triggered, false, `F67 min should stay low due to 1st soft burst: ${f67Mixed.evidence}`);
+    assert.equal(f72Mixed.triggered, true, `F72 P75 must catch the 3 sharp bursts: ${f72Mixed.evidence}`);
+    assert.equal(f72Soft.triggered, false, f72Soft.evidence);
+    assert.ok(f72Mixed.score > f72Soft.score + 0.25, `${f72Soft.score} -> ${f72Mixed.score}`);
+
+    // 3. F73_SONORANT_GATE_CLIFF: abrupt oral->murmur gate blackout (no upward RMS spike -> F68 silent, F73 catches!)
+    const synthSonorantGate = (fadeSec) => {
+      const dur = 1.25;
+      const n = Math.round(SR * dur);
+      const s = new Float32Array(n);
+      const windows = [[0.24, 0.31], [0.56, 0.63], [0.88, 0.95]];
+      for (let i = 0; i < n; i++) {
+        const t = i / SR;
+        const env = smoothEnv(t, dur, 0.06, 0.12) * (0.82 + 0.18 * Math.sin(2 * Math.PI * 5.0 * t));
+        let nasalW = 0;
+        for (const [a, b] of windows) {
+          if (fadeSec <= 0.004) {
+            if (t >= a && t <= b) nasalW = 1;
+          } else if (t >= a - fadeSec && t <= b + fadeSec) {
+            const uIn = Math.min(1, Math.max(0, (t - (a - fadeSec)) / (2 * fadeSec)));
+            const uOut = Math.min(1, Math.max(0, (b + fadeSec - t) / (2 * fadeSec)));
+            const u = Math.min(uIn, uOut);
+            nasalW = Math.max(nasalW, 0.5 - 0.5 * Math.cos(Math.PI * u));
+          }
+        }
+        const ph = 2 * Math.PI * 265 * t;
+        const murmur = Math.sin(ph) + 0.35 * Math.sin(2 * ph);
+        let oral = 0;
+        for (let h = 4; h <= 12; h++) oral += (0.55 / Math.pow(h - 2, 0.5)) * Math.sin(h * ph);
+        const levelDip = 1 - 0.25 * nasalW; // Slight dip, never an upward spike!
+        s[i] = 0.28 * env * levelDip * (murmur + (1 - nasalW) * oral);
+      }
+      return s;
+    };
+
+    const repCliff = analyzeSamples(synthSonorantGate(0.001), SR, { label: "f73_cliff" });
+    const repVelarGlide = analyzeSamples(synthSonorantGate(0.055), SR, { label: "f73_glide" });
+    const f68Cliff = getFalsifierResult(repCliff, "F68_NASAL_PEAK_PROMINENCE");
+    const f73Cliff = getFalsifierResult(repCliff, "F73_SONORANT_GATE_CLIFF");
+    const f73Glide = getFalsifierResult(repVelarGlide, "F73_SONORANT_GATE_CLIFF");
+    assert.equal(f68Cliff.triggered, false, `No upward spike for F68: ${f68Cliff.evidence}`);
+    assert.equal(f73Cliff.triggered, true, f73Cliff.evidence);
+    assert.equal(f73Glide.triggered, false, f73Glide.evidence);
+    assert.ok(f73Cliff.score > f73Glide.score + 0.25, `${f73Glide.score} -> ${f73Cliff.score}`);
+
+    // 4. F74_POST_AGC_GAIN_SWAY: source-coupled prosodic voice vs post-hoc sliding-RMS AGC leveler
+    const makeSourceCoupledSpeech = () => {
+      const dur = 1.5;
+      const n = Math.round(SR * dur);
+      const x = new Float32Array(n);
+      let ph = 0;
+      for (let i = 0; i < n; i++) {
+        const t = i / SR;
+        const edge = smoothEnv(t, dur, 0.07, 0.14);
+        // Prosodic pitch contour (+3.2..-2.8 st) co-driving subglottal intensity & harmonic brightness
+        const st = 2.6 * Math.sin(2 * Math.PI * 1.4 * t) + 1.2 * Math.sin(2 * Math.PI * 4.6 * t);
+        const f0 = 260 * Math.pow(2, st / 12);
+        ph += (2 * Math.PI * f0) / SR;
+        const amp = Math.pow(10, (1.65 * st) / 20); // ~1.65 dB/st Titze (1989) coupling
+        const bright = Math.max(0.2, 0.6 + 0.12 * st);
+        let sig = Math.sin(ph) + 0.5 * Math.sin(2 * ph);
+        for (let h = 3; h <= 10; h++) sig += (bright / h) * Math.sin(h * ph);
+        x[i] = 0.16 * edge * amp * sig;
+      }
+      return x;
+    };
+
+    const applyPostAgc = (src) => {
+      const out = new Float32Array(src.length);
+      const win = Math.round(SR * 0.055);
+      let runSq = 0;
+      let gSm = 1;
+      const targetRms = 0.14;
+      for (let i = 0; i < src.length; i++) {
+        runSq += src[i] * src[i];
+        if (i >= win) runSq -= src[i - win] * src[i - win];
+        const curRms = Math.sqrt(Math.max(0, runSq) / Math.min(i + 1, win));
+        const desired = curRms > 0.015 ? Math.min(3.5, Math.max(0.25, Math.pow(targetRms / curRms, 1.15))) : 1;
+        gSm = 0.996 * gSm + 0.004 * desired;
+        out[i] = src[i] * gSm;
+      }
+      return out;
+    };
+
+    const naturalSpeech = makeSourceCoupledSpeech();
+    const leveledSpeech = applyPostAgc(naturalSpeech);
+    const repNat = analyzeSamples(naturalSpeech, SR, { label: "f74_natural" });
+    const repAgc = analyzeSamples(leveledSpeech, SR, { label: "f74_post_agc" });
+    const f74Nat = getFalsifierResult(repNat, "F74_POST_AGC_GAIN_SWAY");
+    const f74Agc = getFalsifierResult(repAgc, "F74_POST_AGC_GAIN_SWAY");
+    assert.equal(f74Nat.triggered, false, f74Nat.evidence);
+    assert.equal(f74Agc.triggered, true, f74Agc.evidence);
+    assert.ok(f74Agc.score > f74Nat.score + 0.35, `${f74Nat.score} -> ${f74Agc.score}`);
+  });
 });
+
