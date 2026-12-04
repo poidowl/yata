@@ -51,13 +51,15 @@ export const MEASURE_FALSIFIERS = [
       const tSec = num(f.voiceAttackTimeSec, 0);
       const { threshold, opts } = resolveThreshold(override, 0.85);
       const maxRiseMs = num(opts?.maxVoiceAttackMs, 18);
-      const minCount = num(opts?.minAttackCount, 3);
-      const eligible = count >= minCount && voiceAttackMs > 0 && num(f.durationSec) >= 0.45;
+      const minCount = num(opts?.minAttackCount, 2);
+      const hasRises = count >= 1 && voiceAttackMs > 0 && num(f.durationSec) >= 0.45;
+      const countWeight = minCount > 1 ? Math.min(1, count / minCount) : 1;
 
-      // Higher score = shorter typical rise. 40ms → ~0.8, 95ms → ~0.4, so a slower
-      // attack stays visible even when the single sharpest instant (F1) does not move.
-      const score = eligible ? round3(clamp01((120 - voiceAttackMs) / 100)) : 0;
-      const triggered = eligible && voiceAttackMs < maxRiseMs && score >= threshold;
+      // Higher score = shorter typical rise. 40ms → ~0.8, 95ms → ~0.25; smooth countWeight
+      // avoids a 0 → 1 cliff when kept attack count crosses minCount - 1 → minCount.
+      const rawScore = hasRises ? clamp01((120 - voiceAttackMs) / 100) * countWeight : 0;
+      const score = round3(rawScore);
+      const triggered = hasRises && count >= minCount && voiceAttackMs < maxRiseMs && score >= threshold;
 
       return {
         triggered,

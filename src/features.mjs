@@ -1095,9 +1095,9 @@ function computePhraseMeasures(norm, sampleRate, frames, frameExtras, maxRms) {
 
   const rises = [];
   if (sampleRate >= 1000 && norm.length >= sampleRate * 0.05) {
-    const win = Math.max(1, Math.round(sampleRate * 0.005));
+    const win = Math.max(1, Math.round(sampleRate * 0.008));
     const hop = Math.max(1, Math.round(sampleRate * 0.002));
-    const env = [];
+    const rawEnv = [];
     const times = [];
     for (let i = 0; i + win <= norm.length; i += hop) {
       let s = 0;
@@ -1106,27 +1106,55 @@ function computePhraseMeasures(norm, sampleRate, frames, frameExtras, maxRms) {
         const x = norm[j];
         s += x * x;
       }
-      env.push(Math.sqrt(s / win));
+      rawEnv.push(Math.sqrt(s / win));
       times.push((i + win * 0.5) / sampleRate);
     }
+    // Zero-phase [0.25, 0.5, 0.25] binomial smoothing suppresses sub-period glottal window ripple while preserving >=4 ms attacks
+    const env = rawEnv.map((v, i) =>
+      i > 0 && i + 1 < rawEnv.length ? 0.25 * rawEnv[i - 1] + 0.5 * v + 0.25 * rawEnv[i + 1] : v
+    );
     let envMax = 0;
     for (let i = 0; i < env.length; i++) if (env[i] > envMax) envMax = env[i];
     const dt = hop / sampleRate;
     const minGap = Math.max(1, Math.round(0.06 / dt));
+    const peakRad = Math.max(2, Math.round(0.012 / dt));
     const lookback = Math.max(1, Math.round(0.28 / dt));
     let lastPeak = -minGap;
     if (envMax >= 1e-4) {
-      for (let i = 2; i + 2 < env.length; i++) {
+      for (let i = peakRad; i + peakRad < env.length; i++) {
         if (i - lastPeak < minGap) continue;
         const e = env[i];
         if (e < envMax * 0.22) continue;
-        if (!(e > env[i - 1] && e >= env[i + 1] && e > env[i - 2] && e >= env[i + 2])) continue;
+        // First sample reaching the local crest over ±12 ms (ignores 3 ms glottal ripples mid-ramp while preserving flat-top trapezoids)
+        let isLocalMax = e > env[i - 1] && e >= env[i + 1];
+        if (isLocalMax) {
+          for (let r = 2; r <= peakRad; r++) {
+            if (env[i - r] > e || env[i + r] > e) {
+              isLocalMax = false;
+              break;
+            }
+          }
+        }
+        if (!isLocalMax) continue;
+        // Walk back to the true onset valley without stalling on 1-hop glottal-cycle ripple,
+        // stopping only if we hit the falling slope of an earlier syllable peak.
+        const minIdx = Math.max(lastPeak >= 0 ? lastPeak + 1 : 0, i - lookback);
         let v = i;
-        const minIdx = Math.max(0, i - lookback);
-        while (v > minIdx && env[v - 1] < env[v]) v--;
-        const valley = env[v];
+        let bestVal = e;
+        for (let k = i - 1; k >= minIdx; k--) {
+          const ek = env[k];
+          if (ek <= bestVal) {
+            bestVal = ek;
+            v = k;
+          } else if (ek > bestVal + Math.max(envMax * 0.06, (e - bestVal) * 0.14)) {
+            break;
+          }
+        }
+        const valley = bestVal;
         const span = e - valley;
-        if (span < envMax * 0.18) continue;
+        // Require a genuine attack from silence or consonant dip (valley <= 0.45 * peak),
+        // rejecting mid-vowel harmonic/formant beating inside already-loud sustained voicing.
+        if (span < envMax * 0.18 || valley > e * 0.45) continue;
         const lo = valley + 0.1 * span;
         const hi = valley + 0.9 * span;
         let i10 = v;
@@ -1158,7 +1186,7 @@ function computePhraseMeasures(norm, sampleRate, frames, frameExtras, maxRms) {
   if (rises.length) {
     const byRise = rises.slice().sort((a, b) => a.ms - b.ms);
     voiceAttackSharpestMs = byRise[0].ms;
-    const kept = rises.length >= 3 ? byRise.slice(1) : byRise;
+    const kept = rises.length >= 2 ? byRise.slice(1) : byRise;
     const ms = kept.map((r) => r.ms).sort((a, b) => a - b);
     voiceAttackMs = medianOf(ms);
     voiceAttackCount = kept.length;

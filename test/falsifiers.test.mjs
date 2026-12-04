@@ -1536,4 +1536,50 @@ describe("M2: 70-Axis Falsifier Registry & Report Engine", () => {
     assert.match(cmp, /F38_SPECTRUM_PEAK_DULLNESS/);
     assert.match(cmp, /excluded from improvement evidence/);
   });
+
+  it("F66 resists mid-vowel glottal beating and avoids n=2->3 cliff inversion", () => {
+    const glottalSyllables = (attackMs, syllableCount = 4) => {
+      const dur = 1.45;
+      const n = Math.round(SR * dur);
+      const s = new Float32Array(n);
+      const starts = [0.08, 0.42, 0.76, 1.10].slice(0, syllableCount);
+      for (let i = 0; i < n; i++) {
+        const t = i / SR;
+        let env = 0;
+        for (const st of starts) {
+          const u = t - st;
+          if (u < 0 || u >= 0.26) continue;
+          const atk = attackMs / 1000;
+          let e = u < atk ? u / atk : 1;
+          if (u >= atk && u < 0.20) e *= 1 - 0.24 * (1 - Math.cos(2 * Math.PI * 16 * (u - atk))) * 0.5;
+          const rem = 0.26 - u;
+          if (rem < 0.06) e *= rem / 0.06;
+          env = Math.max(env, 0.35 * e);
+        }
+        let g = 0;
+        for (let h = 1; h <= 8; h++) g += (1 / Math.pow(h, 0.85)) * Math.cos(2 * Math.PI * 310 * h * t);
+        s[i] = env * g * 0.28;
+      }
+      return s;
+    };
+
+    const r14 = analyzeSamples(glottalSyllables(14, 4), SR, { label: "glot_atk14" });
+    const r35 = analyzeSamples(glottalSyllables(35, 4), SR, { label: "glot_atk35" });
+    const r75 = analyzeSamples(glottalSyllables(75, 4), SR, { label: "glot_atk75" });
+    const f14 = getFalsifierResult(r14, "F66_VOICE_ATTACK_RISE");
+    const f35 = getFalsifierResult(r35, "F66_VOICE_ATTACK_RISE");
+    const f75 = getFalsifierResult(r75, "F66_VOICE_ATTACK_RISE");
+
+    assert.equal(f14.triggered, true, f14.evidence);
+    assert.equal(f35.triggered, false, f35.evidence);
+    assert.equal(f75.triggered, false, f75.evidence);
+    assert.ok(r35.features.voiceAttackMs >= 22 && r35.features.voiceAttackMs <= 36, f35.evidence);
+    assert.ok(r75.features.voiceAttackMs >= 50, f75.evidence);
+    assert.ok(f14.score > f35.score && f35.score > f75.score + 0.25, `${f14.score} > ${f35.score} > ${f75.score}`);
+
+    // 3-syllable clip (kept count = 2 after setting aside sharpest) must still detect a 10ms sharp attack rather than returning score=0
+    const r3SyllSharp = analyzeSamples(glottalSyllables(10, 3), SR, { label: "glot_3syll_10ms" });
+    const f3Syll = getFalsifierResult(r3SyllSharp, "F66_VOICE_ATTACK_RISE");
+    assert.equal(f3Syll.triggered, true, f3Syll.evidence);
+  });
 });
