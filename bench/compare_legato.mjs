@@ -21,3 +21,8 @@ for (const axis of LEGATO_FALSIFIERS) {
     console.log(`  ${i === 0 ? "A" : "B"} ${triggered ? "flag" : "no flag"}${time}  ${evidence}`);
   });
 }
+console.log("Phrase flow: brief level dips / slow level contour");
+features.forEach(({ phraseFlow: f }, i) => {
+  const db = value => value === null ? "n/a" : value + " dB";
+  console.log(`  ${i === 0 ? "A" : "B"} dip P90=${db(f.dipP90Db)} (n=${f.dipWindows}, deepest @${f.worstDipSec ?? "n/a"}s); contour P90-P10=${db(f.contourRangeDb)} (n=${f.contourWindows})`);
+});

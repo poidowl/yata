@@ -5,6 +5,7 @@
  * Zero external dependencies. Pure ES Module.
  */
 
+import { measurePhraseFlow } from "./phrase_flow.mjs";
 import {
   fftRadix2,
   hannWindow,
@@ -2781,6 +2782,8 @@ export function extractFeatures(samples, sampleRate, opts = {}) {
     resDipRelDb: roundTo(phrase.resDipRelDb, 2),
     resDipDepthDb: roundTo(phrase.resDipDepthDb, 2),
     resBandCount: phrase.resBandCount,
+
+    phraseFlow: measurePhraseFlow(frames, activeIndices, hopSec),
 
     // === Legato & Continuity Mirror axes (F71–F74) ===
     seamStepP85Db: roundTo(legato.seamStepP85Db, 2),
