@@ -5,6 +5,7 @@
  * Zero external dependencies. Pure ES Module.
  */
 
+import { measurePhraseFlow } from "./phrase_flow.mjs";
 import {
   fftRadix2,
   hannWindow,
@@ -1095,9 +1096,9 @@ function computePhraseMeasures(norm, sampleRate, frames, frameExtras, maxRms) {
 
   const rises = [];
   if (sampleRate >= 1000 && norm.length >= sampleRate * 0.05) {
-    const win = Math.max(1, Math.round(sampleRate * 0.005));
+    const win = Math.max(1, Math.round(sampleRate * 0.008));
     const hop = Math.max(1, Math.round(sampleRate * 0.002));
-    const env = [];
+    const rawEnv = [];
     const times = [];
     for (let i = 0; i + win <= norm.length; i += hop) {
       let s = 0;
@@ -1106,27 +1107,55 @@ function computePhraseMeasures(norm, sampleRate, frames, frameExtras, maxRms) {
         const x = norm[j];
         s += x * x;
       }
-      env.push(Math.sqrt(s / win));
+      rawEnv.push(Math.sqrt(s / win));
       times.push((i + win * 0.5) / sampleRate);
     }
+    // Zero-phase [0.25, 0.5, 0.25] binomial smoothing suppresses sub-period glottal window ripple while preserving >=4 ms attacks
+    const env = rawEnv.map((v, i) =>
+      i > 0 && i + 1 < rawEnv.length ? 0.25 * rawEnv[i - 1] + 0.5 * v + 0.25 * rawEnv[i + 1] : v
+    );
     let envMax = 0;
     for (let i = 0; i < env.length; i++) if (env[i] > envMax) envMax = env[i];
     const dt = hop / sampleRate;
     const minGap = Math.max(1, Math.round(0.06 / dt));
+    const peakRad = Math.max(2, Math.round(0.012 / dt));
     const lookback = Math.max(1, Math.round(0.28 / dt));
     let lastPeak = -minGap;
     if (envMax >= 1e-4) {
-      for (let i = 2; i + 2 < env.length; i++) {
+      for (let i = peakRad; i + peakRad < env.length; i++) {
         if (i - lastPeak < minGap) continue;
         const e = env[i];
         if (e < envMax * 0.22) continue;
-        if (!(e > env[i - 1] && e >= env[i + 1] && e > env[i - 2] && e >= env[i + 2])) continue;
+        // First sample reaching the local crest over ±12 ms (ignores 3 ms glottal ripples mid-ramp while preserving flat-top trapezoids)
+        let isLocalMax = e > env[i - 1] && e >= env[i + 1];
+        if (isLocalMax) {
+          for (let r = 2; r <= peakRad; r++) {
+            if (env[i - r] > e || env[i + r] > e) {
+              isLocalMax = false;
+              break;
+            }
+          }
+        }
+        if (!isLocalMax) continue;
+        // Walk back to the true onset valley without stalling on 1-hop glottal-cycle ripple,
+        // stopping only if we hit the falling slope of an earlier syllable peak.
+        const minIdx = Math.max(lastPeak >= 0 ? lastPeak + 1 : 0, i - lookback);
         let v = i;
-        const minIdx = Math.max(0, i - lookback);
-        while (v > minIdx && env[v - 1] < env[v]) v--;
-        const valley = env[v];
+        let bestVal = e;
+        for (let k = i - 1; k >= minIdx; k--) {
+          const ek = env[k];
+          if (ek <= bestVal) {
+            bestVal = ek;
+            v = k;
+          } else if (ek > bestVal + Math.max(envMax * 0.06, (e - bestVal) * 0.14)) {
+            break;
+          }
+        }
+        const valley = bestVal;
         const span = e - valley;
-        if (span < envMax * 0.18) continue;
+        // Require a genuine attack from silence or consonant dip (valley <= 0.45 * peak),
+        // rejecting mid-vowel harmonic/formant beating inside already-loud sustained voicing.
+        if (span < envMax * 0.18 || valley > e * 0.45) continue;
         const lo = valley + 0.1 * span;
         const hi = valley + 0.9 * span;
         let i10 = v;
@@ -1158,7 +1187,7 @@ function computePhraseMeasures(norm, sampleRate, frames, frameExtras, maxRms) {
   if (rises.length) {
     const byRise = rises.slice().sort((a, b) => a.ms - b.ms);
     voiceAttackSharpestMs = byRise[0].ms;
-    const kept = rises.length >= 3 ? byRise.slice(1) : byRise;
+    const kept = rises.length >= 2 ? byRise.slice(1) : byRise;
     const ms = kept.map((r) => r.ms).sort((a, b) => a - b);
     voiceAttackMs = medianOf(ms);
     voiceAttackCount = kept.length;
@@ -1287,6 +1316,378 @@ function computePhraseMeasures(norm, sampleRate, frames, frameExtras, maxRms) {
  * @param {number} sampleRate
  * @param {{ fftSize?: number, hopMs?: number, melBands?: number, fMin?: number, fMax?: number, channels?: Float32Array[] }} [opts]
  */
+
+function quantileSorted(sorted, q) {
+  if (!sorted.length) return 0;
+  const pos = (sorted.length - 1) * q;
+  const base = pos | 0;
+  const rest = pos - base;
+  return base + 1 < sorted.length ? sorted[base] + rest * (sorted[base + 1] - sorted[base]) : sorted[base];
+}
+
+/**
+ * F71–F74 distributional legato & source-continuity measures across all boundaries in the clip.
+ */
+function computeLegatoMeasures(frames, frameExtras, dbMat, maxRms) {
+  const empty = {
+    seamStepP85Db: 0,
+    seamStepMedDb: 0,
+    seamStepCount: 0,
+    seamPairCount: 0,
+    seamWorstTimeSec: 0,
+    cvHandoffP75Db: 0,
+    cvHandoffMedDb: 0,
+    cvHandoffCount: 0,
+    cvHandoffRoughCount: 0,
+    cvHandoffWorstTimeSec: 0,
+    sonorantGateP85Db: 0,
+    sonorantGateMedDb: 0,
+    sonorantCliffCount: 0,
+    sonorantFrameCount: 0,
+    sonorantWorstTimeSec: 0,
+    agcEffortSlopeDbPerSt: 1.5,
+    agcOpposeRatio: 0,
+    agcSwayP80Db: 0,
+    agcVoicedF0StdSemi: 0,
+    agcVoicedFrameCount: 0,
+    agcWorstTimeSec: 0,
+  };
+  if (!Array.isArray(frames) || frames.length < 6 || !Array.isArray(dbMat) || dbMat.length !== frames.length) {
+    return empty;
+  }
+  const nBands = dbMat[0]?.length || 0;
+  if (nBands < 38) return empty;
+
+  const activeThr = Math.max(0.03, maxRms * 0.14);
+  const dtFrame = frames.length >= 2 ? Math.max(1e-3, frames[1].timeSec - frames[0].timeSec) : 0.01;
+  const minEventGap = Math.max(2, Math.round(0.04 / dtFrame));
+
+  // --- F71: Voiced inter-phoneme formant + envelope seam step distribution across boundary peaks ---
+  const seamTrack = new Float64Array(frames.length);
+  const seamValid = new Uint8Array(frames.length);
+  let validPairCount = 0;
+  let seamStepCount = 0;
+  let lastSeamIdx = -minEventGap;
+  let worstSeam = 0;
+  let seamWorstTimeSec = 0;
+  const bHiFormant = Math.min(nBands - 1, 36);
+  const nFormantBands = bHiFormant - 6 + 1;
+
+  for (let i = 1; i < frames.length; i++) {
+    const f0 = frames[i - 1];
+    const f1 = frames[i];
+    if (!f0.voiced || !f1.voiced || f0.rms < activeThr || f1.rms < activeThr) continue;
+    const c0 = dbMat[i - 1];
+    const c1 = dbMat[i];
+    let mu0 = 0;
+    let mu1 = 0;
+    for (let m = 6; m <= bHiFormant; m++) {
+      mu0 += c0[m];
+      mu1 += c1[m];
+    }
+    mu0 /= nFormantBands;
+    mu1 /= nFormantBands;
+    let shapeStep = 0;
+    for (let m = 6; m <= bHiFormant; m++) {
+      shapeStep += Math.abs((c1[m] - mu1) - (c0[m] - mu0));
+    }
+    shapeStep /= nFormantBands;
+    const envStep = Math.abs(f1.rmsDb - f0.rmsDb);
+    const stepDb = shapeStep + 0.3 * envStep;
+    seamTrack[i] = stepDb;
+    seamValid[i] = 1;
+    validPairCount++;
+    if (stepDb >= 3.6 && i - lastSeamIdx >= minEventGap) {
+      seamStepCount++;
+      lastSeamIdx = i;
+    }
+    if (stepDb > worstSeam) {
+      worstSeam = stepDb;
+      seamWorstTimeSec = f1.timeSec;
+    }
+  }
+  // Collect one peak transition value per >=50ms voiced window (undiluted by steady vowel interiors)
+  const seamWin = Math.max(3, Math.round(0.05 / dtFrame));
+  const seamPeaks = [];
+  for (let start = 1; start < frames.length; start += seamWin) {
+    let pk = -1;
+    const end = Math.min(frames.length, start + seamWin);
+    for (let i = start; i < end; i++) {
+      if (seamValid[i] && seamTrack[i] > pk) pk = seamTrack[i];
+    }
+    if (pk >= 0) seamPeaks.push(pk);
+  }
+  const seamSorted = seamPeaks.sort((a, b) => a - b);
+
+  // --- F72: Consonant <-> Vowel handoff shock distribution across ALL boundaries & devoiced bursts ---
+  const handoffs = [];
+  const lookFramesBack = Math.max(2, Math.round(0.045 / dtFrame));
+  const lookVowelFwd = Math.max(3, Math.round(0.065 / dtFrame));
+  const lookVowelNear = Math.max(6, Math.round(0.19 / dtFrame));
+  let lastHandoffIdx = -minEventGap;
+
+  // (a) Direct unvoiced-consonant -> voiced-vowel handoffs
+  for (let i = 2; i + 2 < frames.length; i++) {
+    if (i - lastHandoffIdx < minEventGap) continue;
+    if (!(!frames[i - 1].voiced && frames[i].voiced && frames[i + 1].voiced)) continue;
+    if (frames[i].rms < activeThr * 0.5) continue;
+
+    let maxObstrHf = -120;
+    let hasObstr = false;
+    for (let k = Math.max(0, i - lookFramesBack); k < i; k++) {
+      if (!frames[k].voiced && frames[k].rms >= 0.006) {
+        hasObstr = true;
+        const hf = frameExtras[k].hfAbove3kDb;
+        if (Number.isFinite(hf) && hf > maxObstrHf) maxObstrHf = hf;
+      }
+    }
+    if (!hasObstr || !Number.isFinite(maxObstrHf) || maxObstrHf <= -110) continue;
+
+    let vHfSum = 0;
+    let vN = 0;
+    for (let k = i + 1; k <= Math.min(frames.length - 1, i + lookVowelFwd); k++) {
+      if (frames[k].voiced && frames[k].rms >= activeThr * 0.6) {
+        vHfSum += frameExtras[k].hfAbove3kDb;
+        vN++;
+      }
+    }
+    if (vN < 2) continue;
+    const hfExcess = Math.max(0, maxObstrHf - vHfSum / vN);
+    const bHi = Math.min(nBands - 1, 34);
+    const tiltJump = Math.abs((dbMat[i][bHi] - dbMat[i][16]) - (dbMat[i - 1][bHi] - dbMat[i - 1][16]));
+    const levelStep = Math.abs(frames[i].rmsDb - frames[i - 1].rmsDb);
+    const shockDb = 0.6 * hfExcess + 0.22 * tiltJump + 0.22 * levelStep;
+    handoffs.push({ t: frames[i].timeSec, idx: i, shockDb });
+    lastHandoffIdx = i;
+  }
+
+  // (b) Standalone unvoiced stop/affricate bursts (including devoiced morae like き/し/す where the vowel is unvoiced!)
+  for (let i = 2; i + 2 < frames.length; i++) {
+    if (frames[i].voiced || frames[i].rms < 0.008) continue;
+    const hf = frameExtras[i].hfAbove3kDb;
+    if (!(hf > frameExtras[i - 1].hfAbove3kDb + 1.5 && hf >= frameExtras[i + 1].hfAbove3kDb)) continue;
+    // Skip if already represented within ±30ms of a recorded C->V handoff
+    if (handoffs.some((h) => Math.abs(h.idx - i) <= Math.max(2, Math.round(0.03 / dtFrame)))) continue;
+    let vHfSum = 0;
+    let vN = 0;
+    for (let k = Math.max(0, i - lookVowelNear); k <= Math.min(frames.length - 1, i + lookVowelNear); k++) {
+      if (Math.abs(k - i) < 2) continue;
+      if (frames[k].voiced && frames[k].rms >= activeThr * 0.6) {
+        vHfSum += frameExtras[k].hfAbove3kDb;
+        vN++;
+      }
+    }
+    if (vN < 2) continue;
+    const hfExcess = Math.max(0, hf - vHfSum / vN);
+    const shockDb = 0.75 * hfExcess + 0.2 * Math.abs(frames[i].rmsDb - frames[i - 1].rmsDb);
+    handoffs.push({ t: frames[i].timeSec, idx: i, shockDb });
+  }
+
+  const hoSorted = handoffs.map((h) => h.shockDb).sort((a, b) => a - b);
+  let cvHandoffRoughCount = 0;
+  let worstHo = 0;
+  let cvHandoffWorstTimeSec = 0;
+  for (const h of handoffs) {
+    if (h.shockDb >= 9.5) cvHandoffRoughCount++;
+    if (h.shockDb > worstHo) {
+      worstHo = h.shockDb;
+      cvHandoffWorstTimeSec = h.t;
+    }
+  }
+
+  // --- F73: Voiced sonorant (nasal / tap / glide) oral-to-murmur gate cliff distribution ---
+  const bOralHi = Math.min(nBands - 1, 34);
+  const nOral = bOralHi - 16 + 1;
+  const oralMinusMurmur = new Float64Array(frames.length);
+  for (let i = 0; i < frames.length; i++) {
+    const col = dbMat[i];
+    let oral = 0;
+    let murm = 0;
+    for (let m = 16; m <= bOralHi; m++) oral += col[m];
+    for (let m = 4; m <= 11; m++) murm += col[m];
+    oralMinusMurmur[i] = oral / nOral - murm / 8;
+  }
+
+  const sonVals = [];
+  const sonGateTrack = new Float64Array(frames.length);
+  let worstSon = 0;
+  let sonorantWorstTimeSec = 0;
+  for (let i = 1; i + 1 < frames.length; i++) {
+    if (!frames[i - 1].voiced || !frames[i].voiced || !frames[i + 1].voiced) continue;
+    if (
+      frames[i - 1].rms < activeThr * 0.6 ||
+      frames[i].rms < activeThr * 0.45 ||
+      frames[i + 1].rms < activeThr * 0.6
+    ) {
+      continue;
+    }
+    const dBal20ms = Math.abs(oralMinusMurmur[i + 1] - oralMinusMurmur[i - 1]);
+    const dRms20ms = Math.abs(frames[i + 1].rmsDb - frames[i - 1].rmsDb);
+    const gateDb = dBal20ms + 0.45 * dRms20ms;
+    sonVals.push(gateDb);
+    sonGateTrack[i] = gateDb;
+    if (gateDb > worstSon) {
+      worstSon = gateDb;
+      sonorantWorstTimeSec = frames[i].timeSec;
+    }
+  }
+  let sonorantCliffCount = 0;
+  let lastCliffIdx = -minEventGap;
+  for (let i = 1; i + 1 < frames.length; i++) {
+    const g = sonGateTrack[i];
+    if (g >= 7.2 && g >= sonGateTrack[i - 1] && g >= sonGateTrack[i + 1] && i - lastCliffIdx >= minEventGap) {
+      sonorantCliffCount++;
+      lastCliffIdx = i;
+    }
+  }
+  const sonWin = Math.max(3, Math.round(0.05 / dtFrame));
+  const sonPeaks = [];
+  for (let start = 1; start + 1 < frames.length; start += sonWin) {
+    let pk = -1;
+    const end = Math.min(frames.length - 1, start + sonWin);
+    for (let i = start; i < end; i++) {
+      if (sonGateTrack[i] > 0 && sonGateTrack[i] > pk) pk = sonGateTrack[i];
+    }
+    if (pk > 0) sonPeaks.push(pk);
+  }
+  const sonSorted = sonPeaks.sort((a, b) => a - b);
+
+  // --- F74: Post-AGC / effort-loudness decoupling sway (Titze 1989 scalar-gain invariance) ---
+  const vIdx = [];
+  const agcThr = Math.max(0.03, maxRms * 0.16);
+  for (let i = 0; i < frames.length; i++) {
+    if (frames[i].voiced && frames[i].f0 >= 85 && frames[i].rms >= agcThr) vIdx.push(i);
+  }
+  let agcEffortSlopeDbPerSt = 1.5;
+  let agcOpposeRatio = 0;
+  let agcSwayP80Db = 0;
+  let agcVoicedF0StdSemi = 0;
+  let agcWorstTimeSec = 0;
+
+  if (vIdx.length >= 16) {
+    const f0Med = quantileSorted(
+      vIdx.map((i) => frames[i].f0).sort((a, b) => a - b),
+      0.5
+    );
+    const stRaw = new Float64Array(vIdx.length);
+    const tiltRaw = new Float64Array(vIdx.length);
+    const lvRaw = new Float64Array(vIdx.length);
+    const tArr = new Float64Array(vIdx.length);
+    const bTiltHi = Math.min(nBands - 1, 34);
+    const nTiltHi = bTiltHi - 14 + 1;
+
+    for (let k = 0; k < vIdx.length; k++) {
+      const i = vIdx[k];
+      stRaw[k] = 12 * Math.log2(frames[i].f0 / f0Med);
+      const col = dbMat[i];
+      let hi = 0;
+      let lo = 0;
+      for (let m = 14; m <= bTiltHi; m++) hi += col[m];
+      for (let m = 5; m <= 12; m++) lo += col[m];
+      tiltRaw[k] = hi / nTiltHi - lo / 8;
+      lvRaw[k] = frames[i].rmsDb;
+      tArr[k] = frames[i].timeSec;
+    }
+
+    const smContig = (arr) => {
+      const out = new Float64Array(arr.length);
+      for (let k = 0; k < arr.length; k++) {
+        let s = arr[k];
+        let c = 1;
+        if (k > 0 && tArr[k] - tArr[k - 1] <= dtFrame * 2.5) {
+          s += arr[k - 1];
+          c++;
+        }
+        if (k + 1 < arr.length && tArr[k + 1] - tArr[k] <= dtFrame * 2.5) {
+          s += arr[k + 1];
+          c++;
+        }
+        out[k] = s / c;
+      }
+      return out;
+    };
+
+    const st = smContig(stRaw);
+    const tilt = smContig(tiltRaw);
+    const lv = smContig(lvRaw);
+
+    let muSt = 0;
+    let muLv = 0;
+    for (let k = 0; k < st.length; k++) {
+      muSt += st[k];
+      muLv += lv[k];
+    }
+    muSt /= st.length;
+    muLv /= lv.length;
+
+    let covSL = 0;
+    let varS = 0;
+    for (let k = 0; k < st.length; k++) {
+      const ds = st[k] - muSt;
+      const dl = lv[k] - muLv;
+      covSL += ds * dl;
+      varS += ds * ds;
+    }
+    agcVoicedF0StdSemi = Math.sqrt(varS / st.length);
+    if (varS > 1e-3) agcEffortSlopeDbPerSt = covSL / varS;
+
+    const stepFrames = Math.max(2, Math.round(0.04 / dtFrame));
+    const maxContigSpan = stepFrames * dtFrame * 1.65;
+    const swayVals = [];
+    let opposeCnt = 0;
+    let stepCnt = 0;
+    let worstSway = 0;
+
+    for (let k = stepFrames; k < st.length; k++) {
+      if (tArr[k] - tArr[k - stepFrames] > maxContigSpan) continue;
+      const dSt = st[k] - st[k - stepFrames];
+      const dTilt = tilt[k] - tilt[k - stepFrames];
+      const dPhys = 0.72 * dSt + 0.18 * dTilt;
+      const dLv = lv[k] - lv[k - stepFrames];
+      if (Math.abs(dPhys) < 0.6 && Math.abs(dLv) < 0.6) continue;
+      stepCnt++;
+      const gainDelta = dLv - dPhys;
+      const isOpposing =
+        (dPhys > 0.6 && gainDelta < -0.45) ||
+        (dPhys < -0.6 && gainDelta > 0.45) ||
+        (Math.abs(dPhys) < 0.35 && Math.abs(dLv) > 1.8);
+      if (isOpposing) opposeCnt++;
+      const swayMag = isOpposing ? Math.abs(gainDelta) : Math.abs(gainDelta) * 0.25;
+      swayVals.push(swayMag);
+      if (swayMag > worstSway) {
+        worstSway = swayMag;
+        agcWorstTimeSec = tArr[k];
+      }
+    }
+    if (stepCnt >= 4) agcOpposeRatio = opposeCnt / stepCnt;
+    agcSwayP80Db = quantileSorted(swayVals.slice().sort((a, b) => a - b), 0.8);
+  }
+
+  return {
+    seamStepP85Db: quantileSorted(seamSorted, 0.85),
+    seamStepMedDb: quantileSorted(seamSorted, 0.5),
+    seamStepCount,
+    seamPairCount: validPairCount,
+    seamWorstTimeSec,
+    cvHandoffP75Db: quantileSorted(hoSorted, 0.75),
+    cvHandoffMedDb: quantileSorted(hoSorted, 0.5),
+    cvHandoffCount: hoSorted.length,
+    cvHandoffRoughCount,
+    cvHandoffWorstTimeSec,
+    sonorantGateP85Db: quantileSorted(sonSorted, 0.85),
+    sonorantGateMedDb: quantileSorted(sonSorted, 0.5),
+    sonorantCliffCount,
+    sonorantFrameCount: sonVals.length,
+    sonorantWorstTimeSec,
+    agcEffortSlopeDbPerSt,
+    agcOpposeRatio,
+    agcSwayP80Db,
+    agcVoicedF0StdSemi,
+    agcVoicedFrameCount: vIdx.length,
+    agcWorstTimeSec,
+  };
+}
+
 export function extractFeatures(samples, sampleRate, opts = {}) {
   const core = runCoreAnalysis(samples, sampleRate, opts);
   const {
@@ -2204,6 +2605,9 @@ export function extractFeatures(samples, sampleRate, opts = {}) {
   // --- F66–F70 measurement axes (rise, burst-vs-vowel, nasal spike, resonance bands) ---
   const phrase = computePhraseMeasures(core.norm, core.sampleRate, frames, frameExtras, maxRms);
 
+  // --- F71–F74 distributional legato & source-continuity mirror axes ---
+  const legato = computeLegatoMeasures(frames, frameExtras, dbMat, maxRms);
+
   // --- v0.12 Pure-JS Mathematical Lenses (non-veto) ---
   const bico = computeBicoherence(core.norm, core.sampleRate, frames, hopSec);
   const scat = computeScatteringTexture(dbMat, frames, hopSec);
@@ -2378,6 +2782,31 @@ export function extractFeatures(samples, sampleRate, opts = {}) {
     resDipRelDb: roundTo(phrase.resDipRelDb, 2),
     resDipDepthDb: roundTo(phrase.resDipDepthDb, 2),
     resBandCount: phrase.resBandCount,
+
+    phraseFlow: measurePhraseFlow(frames, activeIndices, hopSec),
+
+    // === Legato & Continuity Mirror axes (F71–F74) ===
+    seamStepP85Db: roundTo(legato.seamStepP85Db, 2),
+    seamStepMedDb: roundTo(legato.seamStepMedDb, 2),
+    seamStepCount: legato.seamStepCount,
+    seamPairCount: legato.seamPairCount,
+    seamWorstTimeSec: roundTo(legato.seamWorstTimeSec, 3),
+    cvHandoffP75Db: roundTo(legato.cvHandoffP75Db, 2),
+    cvHandoffMedDb: roundTo(legato.cvHandoffMedDb, 2),
+    cvHandoffCount: legato.cvHandoffCount,
+    cvHandoffRoughCount: legato.cvHandoffRoughCount,
+    cvHandoffWorstTimeSec: roundTo(legato.cvHandoffWorstTimeSec, 3),
+    sonorantGateP85Db: roundTo(legato.sonorantGateP85Db, 2),
+    sonorantGateMedDb: roundTo(legato.sonorantGateMedDb, 2),
+    sonorantCliffCount: legato.sonorantCliffCount,
+    sonorantFrameCount: legato.sonorantFrameCount,
+    sonorantWorstTimeSec: roundTo(legato.sonorantWorstTimeSec, 3),
+    agcEffortSlopeDbPerSt: roundTo(legato.agcEffortSlopeDbPerSt, 3),
+    agcOpposeRatio: roundTo(legato.agcOpposeRatio, 3),
+    agcSwayP80Db: roundTo(legato.agcSwayP80Db, 2),
+    agcVoicedF0StdSemi: roundTo(legato.agcVoicedF0StdSemi, 2),
+    agcVoicedFrameCount: legato.agcVoicedFrameCount,
+    agcWorstTimeSec: roundTo(legato.agcWorstTimeSec, 3),
 
     // === v0.12 Pure-JS Mathematical Lenses (non-veto) ===
     bicoherenceMean: roundTo(bico.bicoherenceMean, 4),
