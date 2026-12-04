@@ -130,10 +130,10 @@ function getFalsifierResult(report, id) {
   return found;
 }
 
-describe("M2: 74-Axis Falsifier Registry & Report Engine", () => {
-  it("exports ORIGINAL_6_FALSIFIERS (6) and DEFAULT_FALSIFIERS (74) in exact F1..F74 order with unique IDs", () => {
+describe("M2: 77-Axis Falsifier Registry & Report Engine", () => {
+  it("exports ORIGINAL_6_FALSIFIERS (6) and DEFAULT_FALSIFIERS (77) in exact F1..F77 order with unique IDs", () => {
     assert.equal(ORIGINAL_6_FALSIFIERS.length, 6);
-    assert.equal(DEFAULT_FALSIFIERS.length, 74);
+    assert.equal(DEFAULT_FALSIFIERS.length, 77);
 
     const expectedCoreIds = [
       "F1_HARSH_EDGE",
@@ -149,7 +149,7 @@ describe("M2: 74-Axis Falsifier Registry & Report Engine", () => {
     );
 
     const seen = new Set();
-    for (let i = 0; i < 74; i++) {
+    for (let i = 0; i < 77; i++) {
       const f = DEFAULT_FALSIFIERS[i];
       assert.ok(f.id.startsWith(`F${i + 1}_`), `Index ${i} expected F${i + 1}_*, got ${f.id}`);
       assert.equal(typeof f.domain, "string");
@@ -173,12 +173,12 @@ describe("M2: 74-Axis Falsifier Registry & Report Engine", () => {
       assert.equal(
         rep.verdict,
         "SURVIVED_KAWAII_CANDIDATE",
-        `${item.label} should survive 0/74, but triggered: ${triggered
+        `${item.label} should survive 0/77, but triggered: ${triggered
           .map((t) => `${t.id}(score=${t.score}, ${t.evidence})`)
           .join("; ")}`
       );
       assert.equal(rep.triggeredCount, 0);
-      assert.equal(rep.totalFalsifiers, 74);
+      assert.equal(rep.totalFalsifiers, 77);
       for (const f of rep.falsifiers) {
         assert.ok(Number.isFinite(f.score) && f.score >= 0 && f.score <= 1, `${f.id} score invalid`);
       }
@@ -739,7 +739,7 @@ describe("M2: 74-Axis Falsifier Registry & Report Engine", () => {
       ["short15ms", shortClip],
     ]) {
       const rep = analyzeSamples(buf, SR, { label });
-      assert.equal(rep.totalFalsifiers, 74);
+      assert.equal(rep.totalFalsifiers, 77);
       for (const f of rep.falsifiers) {
         assert.ok(
           Number.isFinite(f.score) && f.score >= 0 && f.score <= 1,
@@ -790,7 +790,7 @@ describe("M2: 74-Axis Falsifier Registry & Report Engine", () => {
     });
 
     const cmp = compareReports(repCore, repAll);
-    assert.equal(cmp.deltas.length, 74);
+    assert.equal(cmp.deltas.length, 77);
 
     const d1 = cmp.deltas.find((d) => d.id === "F1_HARSH_EDGE");
     assert.ok(d1 && d1.aScore !== null && d1.bScore !== null && d1.deltaBMinusA !== null);
@@ -813,7 +813,7 @@ describe("M2: 74-Axis Falsifier Registry & Report Engine", () => {
     const compactClean = formatForLLM(repClean);
     const verboseClean = formatForLLM(repClean, { verbose: true });
     assert.ok(compactClean.split("\n").length <= 10, `Compact clean too long: ${compactClean.split("\n").length}`);
-    assert.ok(verboseClean.split("\n").length > 74, "Verbose dump should include all 74 falsifiers");
+    assert.ok(verboseClean.split("\n").length > 74, "Verbose dump should include all 77 falsifiers");
 
     const repBad = analyzeSamples(dc, SR, { label: "dc_bad" });
     const compactBad = formatForLLM(repBad);
@@ -1767,5 +1767,220 @@ describe("M2: 74-Axis Falsifier Registry & Report Engine", () => {
     assert.equal(f74Agc.triggered, true, f74Agc.evidence);
     assert.ok(f74Agc.score > f74Nat.score + 0.35, `${f74Nat.score} -> ${f74Agc.score}`);
   });
-});
 
+  it("v0.13.1 legato calibration: sub-frame >2.5kHz click crest in F72 and C1 nasal-murmur continuity in F73", () => {
+    // (a) F72 catches single-sample high-crest release click even when 10ms average burst RMS is modest
+    const synthClickVsCushion = (withImpulse) => {
+      const dur = 1.25;
+      const n = Math.round(SR * dur);
+      const s = new Float32Array(n);
+      const rand = mulberry32(99);
+      const starts = [0.08, 0.38, 0.68, 0.98];
+      for (const bStart of starts) {
+        let prev = 0;
+        for (let i = Math.round(bStart * SR); i < Math.round((bStart + 0.018) * SR); i++) {
+          const w = rand() * 2 - 1;
+          const hp = w - 0.90 * prev;
+          prev = w;
+          s[i] += 0.045 * hp;
+        }
+        const vStart = bStart + 0.022;
+        if (withImpulse) {
+          const ic = Math.round((vStart - 0.002) * SR);
+          s[ic] += 0.72;
+          s[ic + 1] -= 0.68;
+        }
+        const vDur = 0.19;
+        for (let i = Math.round(vStart * SR); i < Math.min(n, Math.round((vStart + vDur) * SR)); i++) {
+          const u = (i / SR - vStart) / vDur;
+          const e = Math.sin(Math.PI * u);
+          const ph = 2 * Math.PI * 265 * (i / SR);
+          let vSig = 0;
+          for (let h = 1; h <= 14; h++) vSig += (1 / Math.pow(h, 0.95)) * Math.sin(h * ph);
+          s[i] += 0.24 * e * vSig;
+        }
+      }
+      return s;
+    };
+    const rClick = analyzeSamples(synthClickVsCushion(true), SR, { label: "f72_subframe_click" });
+    const rCush = analyzeSamples(synthClickVsCushion(false), SR, { label: "f72_subframe_cush" });
+    assert.ok(rClick.features.cvHandoffCrestP75 > rCush.features.cvHandoffCrestP75 + 1.5);
+    assert.ok(rClick.features.cvHandoffP75Db > rCush.features.cvHandoffP75Db + 3.0);
+
+    // (b) F73 distinguishes a 58ms C1 bell alveolar nasal seal (unbroken murmur) from a 1ms binary gate cliff
+    const synthBellNasal = () => {
+      const dur = 1.25;
+      const n = Math.round(SR * dur);
+      const s = new Float32Array(n);
+      const centers = [0.28, 0.60, 0.92];
+      const halfSpan = 0.046; // 92ms total C1 cosine bell (56ms core + anticipatory/carryover velar port)
+      for (let i = 0; i < n; i++) {
+        const t = i / SR;
+        const env = smoothEnv(t, dur, 0.06, 0.12);
+        let nasalW = 0;
+        for (const c of centers) {
+          const d = Math.abs(t - c);
+          if (d < halfSpan) nasalW = Math.max(nasalW, 0.5 + 0.5 * Math.cos((Math.PI * d) / halfSpan));
+        }
+        const ph = 2 * Math.PI * 265 * t;
+        const murmur = Math.sin(ph) + 0.38 * Math.sin(2 * ph);
+        let oral = 0;
+        for (let h = 4; h <= 12; h++) oral += (0.52 / Math.pow(h - 2, 0.5)) * Math.sin(h * ph);
+        s[i] = 0.28 * env * (1 - 0.14 * nasalW) * (murmur + (1 - 0.90 * nasalW) * oral);
+      }
+      return s;
+    };
+    const rBell = analyzeSamples(synthBellNasal(), SR, { label: "f73_crisp_bell_nasal" });
+    const f73Bell = getFalsifierResult(rBell, "F73_SONORANT_GATE_CLIFF");
+    assert.equal(f73Bell.triggered, false, `Crisp C1 bell nasal with steady murmur must pass F73: ${f73Bell.evidence}`);
+  });
+
+  it("v0.14.0 next-gen kawaii mirrors (F75-F77): LPC spurious palatal glide, metronomic mora clock, and dead digital pause", () => {
+    const SR = 24000;
+    // Helper: 2-formant all-pole resonator voice synthesizer
+    function synthFormantPhrase(durSec, f2Fn, envFn, f0Fn) {
+      const N = Math.round(SR * durSec);
+      const out = new Float32Array(N);
+      let ph = 0;
+      let y1_1 = 0, y1_2 = 0, y2_1 = 0, y2_2 = 0;
+      for (let i = 0; i < N; i++) {
+        const t = i / SR;
+        const env = envFn(t);
+        const f0 = f0Fn(t);
+        ph += (2 * Math.PI * f0) / SR;
+        // Glottal-like rich harmonic pulse
+        const glot =
+          0.55 * Math.sin(ph) +
+          0.32 * Math.sin(2 * ph + 0.2) +
+          0.20 * Math.sin(3 * ph + 0.4) +
+          0.14 * Math.sin(4 * ph + 0.6) +
+          0.10 * Math.sin(5 * ph + 0.8) +
+          0.08 * Math.sin(6 * ph + 1.0) +
+          0.06 * Math.sin(7 * ph + 1.2) +
+          0.05 * Math.sin(8 * ph + 1.4);
+        const f1 = 520;
+        const bw1 = 85;
+        const r1 = Math.exp((-Math.PI * bw1) / SR);
+        const a1_1 = -2 * r1 * Math.cos((2 * Math.PI * f1) / SR);
+        const a1_2 = r1 * r1;
+        const v1 = (1 - r1) * glot - a1_1 * y1_1 - a1_2 * y1_2;
+        y1_2 = y1_1;
+        y1_1 = v1;
+
+        const f2 = f2Fn(t);
+        const bw2 = 110;
+        const r2 = Math.exp((-Math.PI * bw2) / SR);
+        const a2_1 = -2 * r2 * Math.cos((2 * Math.PI * f2) / SR);
+        const a2_2 = r2 * r2;
+        const v2 = (1 - r2) * v1 - a2_1 * y2_1 - a2_2 * y2_2;
+        y2_2 = y2_1;
+        y2_1 = v2;
+        out[i] = 0.28 * env * v2;
+      }
+      return out;
+    }
+
+    // (1) F75: Smooth 2nd-order F2 glide vs spurious 35ms palatal hump (/j/ warp) at syllable transitions
+    const syllEnv = (t) => {
+      const fade = Math.min(1, t / 0.06, (1.35 - t) / 0.12);
+      const mod = 0.72 + 0.28 * Math.sin(2 * Math.PI * 5.2 * t);
+      return Math.max(0, fade * mod);
+    };
+    const f0Curve = (t) => 285 + 24 * Math.sin(Math.PI * (t / 1.35));
+    const smoothF2 = synthFormantPhrase(
+      1.35,
+      (t) => 1450 + 520 * Math.sin(2 * Math.PI * 1.6 * t),
+      syllEnv,
+      f0Curve
+    );
+    const warpedF2 = synthFormantPhrase(
+      1.35,
+      (t) => {
+        let base = 1450 + 380 * Math.sin(2 * Math.PI * 1.6 * t);
+        for (const c of [0.32, 0.64, 0.96]) {
+          const d = (t - c) / 0.022;
+          if (Math.abs(d) < 1) base += 920 * (0.5 + 0.5 * Math.cos(Math.PI * d));
+        }
+        return base;
+      },
+      syllEnv,
+      f0Curve
+    );
+    const rSmooth = analyzeSamples(smoothF2, SR, { label: "f75_smooth_2nd_order" });
+    const rWarped = analyzeSamples(warpedF2, SR, { label: "f75_palatal_warp" });
+    const f75Smooth = getFalsifierResult(rSmooth, "F75_LPC_FORMANT_GLIDE_WARP");
+    const f75Warped = getFalsifierResult(rWarped, "F75_LPC_FORMANT_GLIDE_WARP");
+    assert.equal(f75Smooth.triggered, false, `Smooth 2nd-order F2 must pass F75: ${f75Smooth.evidence}`);
+    assert.equal(f75Warped.triggered, true, `Spurious palatal F2 humps must trigger F75: ${f75Warped.evidence}`);
+    assert.equal(rWarped.verdict, "SURVIVED_KAWAII_CANDIDATE", "F75 must remain diagnostic under core_veto");
+
+    // (2) F76: Metronomic equal-grid 150ms moras vs elastic moras with phrase-final lengthening
+    function makeMoraTrain(centers, holds) {
+      return synthFormantPhrase(
+        1.35,
+        (t) => 1550 + 280 * Math.cos(2 * Math.PI * 2.1 * t),
+        (t) => {
+          let e = 0;
+          for (let k = 0; k < centers.length; k++) {
+            const u = (t - centers[k]) / holds[k];
+            if (Math.abs(u) < 1) e = Math.max(e, 0.5 + 0.5 * Math.cos(Math.PI * u));
+          }
+          return e;
+        },
+        (t) => 305 - 32 * (t / 1.35) + 18 * Math.sin(2 * Math.PI * 2.5 * t)
+      );
+    }
+    const metroSig = makeMoraTrain(
+      [0.14, 0.29, 0.44, 0.59, 0.74, 0.89, 1.04],
+      [0.072, 0.072, 0.072, 0.072, 0.072, 0.072, 0.072]
+    );
+    const elasticSig = makeMoraTrain(
+      [0.13, 0.25, 0.42, 0.54, 0.73, 0.87, 1.09],
+      [0.065, 0.058, 0.082, 0.060, 0.086, 0.064, 0.135]
+    );
+    const rMetro = analyzeSamples(metroSig, SR, { label: "f76_metronomic" });
+    const rElast = analyzeSamples(elasticSig, SR, { label: "f76_elastic" });
+    const f76Metro = getFalsifierResult(rMetro, "F76_METRONOMIC_MORA_RIGIDITY");
+    const f76Elast = getFalsifierResult(rElast, "F76_METRONOMIC_MORA_RIGIDITY");
+    assert.equal(f76Metro.triggered, true, `Metronomic mora grid must trigger F76: ${f76Metro.evidence}`);
+    assert.equal(f76Elast.triggered, false, `Elastic phrase-final mora timing must pass F76: ${f76Elast.evidence}`);
+
+    // (3) F77: Two-clause speech with dead 0.0 digital pause vs gentle inspiratory breath pause
+    const makeTwoClause = (withBreath) => {
+      const N = Math.round(SR * 1.55);
+      const s = synthFormantPhrase(
+        1.55,
+        (t) => 1500 + 300 * Math.sin(2 * Math.PI * 2.3 * t),
+        (t) => {
+          if (t >= 0.06 && t <= 0.58) {
+            return Math.min(1, (t - 0.06) / 0.06, (0.58 - t) / (withBreath ? 0.09 : 0.012)) * (0.78 + 0.22 * Math.sin(2 * Math.PI * 6 * t));
+          }
+          if (t >= 0.88 && t <= 1.46) {
+            return Math.min(1, (t - 0.88) / 0.06, (1.46 - t) / 0.11) * (0.78 + 0.22 * Math.sin(2 * Math.PI * 5.5 * t));
+          }
+          return 0;
+        },
+        (t) => 295 + 22 * Math.sin(2 * Math.PI * 1.4 * t)
+      );
+      if (withBreath) {
+        const rand = mulberry32(919);
+        let lp1 = 0, lp2 = 0;
+        for (let i = Math.round(0.60 * SR); i < Math.round(0.86 * SR); i++) {
+          const u = (i / SR - 0.60) / 0.26;
+          const bEnv = Math.sin(Math.PI * u);
+          const wn = rand() * 2 - 1;
+          lp1 = 0.72 * lp1 + 0.28 * wn;
+          lp2 = 0.92 * lp2 + 0.08 * lp1;
+          s[i] += 0.0045 * bEnv * (lp1 - lp2);
+        }
+      }
+      return s;
+    };
+    const rDead = analyzeSamples(makeTwoClause(false), SR, { label: "f77_dead_pause" });
+    const rBreath = analyzeSamples(makeTwoClause(true), SR, { label: "f77_breath_pause" });
+    const f77Dead = getFalsifierResult(rDead, "F77_DEAD_DIGITAL_PAUSE");
+    const f77Breath = getFalsifierResult(rBreath, "F77_DEAD_DIGITAL_PAUSE");
+    assert.equal(f77Dead.triggered, true, `Dead zero-fill pause must trigger F77: ${f77Dead.evidence}`);
+    assert.equal(f77Breath.triggered, false, `Soft inspiratory breath pause must pass F77: ${f77Breath.evidence}`);
+  });
+});

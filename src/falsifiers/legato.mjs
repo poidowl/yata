@@ -1,5 +1,5 @@
 /**
- * src/falsifiers/legato.mjs — Legato & Continuity Mirror Axes (F71–F74)
+ * src/falsifiers/legato.mjs — Legato, Articulation & Breath Continuity Mirror Axes (F71–F77)
  *
  * Distributional mirrors for inter-phoneme legato and source-driven flow
  * (diagnostic under core_veto; F1–F6 remain the sole veto core):
@@ -89,6 +89,7 @@ export const LEGATO_FALSIFIERS = [
     detect(f, override) {
       const p75Db = num(f.cvHandoffP75Db, 0);
       const medDb = num(f.cvHandoffMedDb, 0);
+      const crestP75 = num(f.cvHandoffCrestP75, 0);
       const count = num(f.cvHandoffCount, 0);
       const roughCount = num(f.cvHandoffRoughCount, 0);
       const tSec = num(f.cvHandoffWorstTimeSec, 0);
@@ -113,7 +114,7 @@ export const LEGATO_FALSIFIERS = [
         triggered,
         score,
         threshold,
-        evidence: `cvHandoffP75=${p75Db}dB (med=${medDb}dB, rough=${roughCount}/${count})`,
+        evidence: `cvHandoffP75=${p75Db}dB (med=${medDb}dB, crestP75=${crestP75}, rough=${roughCount}/${count})`,
         hint: "Cushion stop bursts and overlap VOT aspiration smoothly into the vowel across every C->V handoff, not just the softest one.",
         where: tSec > 0 ? { startSec: tSec, freqHz: 3000 } : { freqHz: 3000 },
       };
@@ -199,6 +200,135 @@ export const LEGATO_FALSIFIERS = [
         threshold,
         evidence: `effortSlope=${slope}dB/st, opposeRatio=${opposeRate}, swayP80=${swayP80}dB (f0Std=${f0Std}st)`,
         hint: "Let phrase and accent loudness arise from subglottal pressure (co-moving with F0 and spectral tilt) rather than post-hoc sliding-RMS AGC.",
+        where: tSec > 0 ? { startSec: tSec } : undefined,
+      };
+    },
+  },
+  {
+    id: "F75_LPC_FORMANT_GLIDE_WARP",
+    domain: "spectral_resonance",
+    name: "LPC Formant Trajectory Jerk & Spurious Palatal Glide Warp",
+    detect(f, override) {
+      const jerkP85 = num(f.lpcF2JerkP85Bark, 0);
+      const jerkMed = num(f.lpcF2JerkMedBark, 0);
+      const warpCount = num(f.lpcGlideWarpCount, 0);
+      const vFrames = num(f.lpcVoicedFrameCount, 0);
+      const tSec = num(f.lpcWorstTimeSec, 0);
+      const speechMod = num(f.activeMpsSpeech4_16, num(f.mpsSpeech4_16, 0));
+      const { threshold, isNumericOverride, opts } = resolveThreshold(override, 0.5);
+      const minJerkP85 = num(opts?.minLpcF2JerkP85Bark, 0.34);
+      const minWarps = num(opts?.minLpcGlideWarpCount, 2);
+
+      // Pure-JS order-10 Levinson-Durbin LPC tracks F2(t) in Bark across continuous voicing;
+      // uncoordinated tongue-dorsum/tip timing (e.g. spurious palatal /j/ glide in 'ri->da') or
+      // posture table-switching creates >0.58 Bark/20ms^2 curvature spikes and rapid hump reversals.
+      const eligible =
+        vFrames >= 26 &&
+        num(f.durationSec) >= 1.0 &&
+        num(f.voicedRatio) >= 0.36 &&
+        speechMod >= 0.035;
+
+      const sJerk = clamp01((jerkP85 - 0.20) / 0.34);
+      const sWarp = clamp01((warpCount - 0.8) / 2.6);
+      const score = eligible ? round3(Math.max(0.55 * sJerk + 0.45 * sWarp, warpCount >= 2 ? 0.78 * sWarp : 0)) : 0;
+      const triggered = isNumericOverride
+        ? eligible && score >= threshold
+        : eligible && (jerkP85 >= minJerkP85 || warpCount >= minWarps + 1) && warpCount >= minWarps && score >= threshold;
+
+      return {
+        triggered,
+        score,
+        threshold,
+        evidence: `lpcF2JerkP85=${jerkP85}Bark (med=${jerkMed}Bark, glideWarps=${warpCount}/${vFrames}fr)`,
+        hint: "Drive tongue dorsum (slow 2nd-order mass) and tongue tip/blade (fast 2nd-order mass) independently so F2 glides monotonically without spurious palatal humps.",
+        where: tSec > 0 ? { startSec: tSec, freqHz: 1850 } : { freqHz: 1850 },
+      };
+    },
+  },
+  {
+    id: "F76_METRONOMIC_MORA_RIGIDITY",
+    domain: "prosody_rhythm",
+    name: "Metronomic Mora Isochrony & Missing Phrase-Final Lengthening",
+    detect(f, override) {
+      const npvi = num(f.moraNpvi, 22);
+      const ioiCv = num(f.moraIoiCv, 0.22);
+      const finalStretch = num(f.phraseFinalStretchRatio, 1.22);
+      const nIoi = num(f.moraIntervalCount, 0);
+      const tSec = num(f.moraWorstTimeSec, 0);
+      const speechMod = num(f.activeMpsSpeech4_16, num(f.mpsSpeech4_16, 0));
+      const f0Ent = num(f.f0PermEntropy, 0.7);
+      const { threshold, isNumericOverride, opts } = resolveThreshold(override, 0.5);
+      const maxNpvi = num(opts?.maxMoraNpvi, 13.0);
+      const maxFinalStretch = num(opts?.maxPhraseFinalStretch, 1.16);
+
+      // Excludes sustained sung melodies (high voicedRatio + quantized/low-entropy F0);
+      // requires >= 4 intra-phrase syllabic intervals (Warner & Arai 2001; Campbell & Isard 1991).
+      const isSustainedSong = num(f.voicedRatio) >= 0.84 && f0Ent < 0.45;
+      const eligible =
+        !isSustainedSong &&
+        nIoi >= 4 &&
+        num(f.durationSec) >= 1.1 &&
+        num(f.voicedRatio) >= 0.35 &&
+        speechMod >= 0.04;
+
+      let score = 0;
+      if (eligible) {
+        const sNpvi = clamp01((16.5 - npvi) / 7.0);
+        const sCv = clamp01((0.165 - ioiCv) / 0.085);
+        const sFinal = clamp01((1.22 - finalStretch) / 0.18);
+        score = round3(0.45 * sNpvi + 0.25 * sCv + 0.30 * sFinal);
+      }
+      const triggered = isNumericOverride
+        ? eligible && score >= threshold
+        : eligible && npvi <= maxNpvi && finalStretch <= maxFinalStretch && score >= threshold;
+
+      return {
+        triggered,
+        score,
+        threshold,
+        evidence: `moraNpvi=${npvi}, ioiCv=${ioiCv}, finalStretch=${finalStretch}x (intervals=${nIoi})`,
+        hint: "Introduce natural phrase-final mora lengthening (~1.18–1.35x) and accent-peak micro-linger instead of uniform clock-grid mora durations.",
+        where: tSec > 0 ? { startSec: tSec } : undefined,
+      };
+    },
+  },
+  {
+    id: "F77_DEAD_DIGITAL_PAUSE",
+    domain: "environment_digital_spatial",
+    name: "Dead Digital-Zero Inter-Phrase Pause (Missing Respiratory Life)",
+    detect(f, override) {
+      const floorDb = num(f.pauseFloorRelDb, -38);
+      const fallMs = num(f.prePauseFallMedMs, 48);
+      const pauseCnt = num(f.interiorPauseCount, 0);
+      const deadCnt = num(f.deadPauseCount, 0);
+      const tSec = num(f.pauseWorstTimeSec, 0);
+      const { threshold, isNumericOverride, opts } = resolveThreshold(override, 0.5);
+      const maxDeadFloorDb = num(opts?.maxDeadPauseFloorRelDb, -66);
+
+      // Inspects genuine interior pauses (145–1100 ms) flanked by active voiced phrases.
+      // Human respiratory phrasing leaves gentle exhalation decay + soft palatal-velar intake (-54 to -30 dB rel peak),
+      // whereas synthetic zero-fill creates an uncanny -90 dB acoustic vacuum between clauses (Whalen et al. 1995).
+      const eligible =
+        pauseCnt >= 1 &&
+        num(f.durationSec) >= 1.25 &&
+        num(f.voicedRatio) >= 0.30;
+
+      let score = 0;
+      if (eligible) {
+        const sVacuum = clamp01((-50 - floorDb) / 18);
+        const sCut = clamp01((34 - fallMs) / 22);
+        score = round3(Math.max(0.85 * sVacuum + 0.15 * sCut, deadCnt >= 1 ? sVacuum : 0));
+      }
+      const triggered = isNumericOverride
+        ? eligible && score >= threshold
+        : eligible && deadCnt >= 1 && floorDb <= maxDeadFloorDb && score >= threshold;
+
+      return {
+        triggered,
+        score,
+        threshold,
+        evidence: `pauseFloor=${floorDb}dB_rel, prePauseFall=${fallMs}ms (dead=${deadCnt}/${pauseCnt})`,
+        hint: "Model lung volume depletion and soft laminar inspiratory airflow (-48 to -34 dB palatal-velar breath) across inter-phrase pauses instead of dead zero-fill.",
         where: tSec > 0 ? { startSec: tSec } : undefined,
       };
     },

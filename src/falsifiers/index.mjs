@@ -1,11 +1,11 @@
 /**
- * src/falsifiers/index.mjs — 74-Axis "Unkawaii" Falsifier Registry
+ * src/falsifiers/index.mjs — 77-Axis "Unkawaii" Falsifier Registry
  *
  * Exports:
  *   - ORIGINAL_6_FALSIFIERS: F1–F6 (v0.1 backward-compatible core)
- *   - DEFAULT_FALSIFIERS:    F1–F74 in exact numerical order
+ *   - DEFAULT_FALSIFIERS:    F1–F77 in exact numerical order
  *   - ORTHOGONAL_AXES:       Axes confirmed neither kawaii nor unkawaii (freedom-of-expression map)
- *   - TOOLBOX_FALSIFIERS:    F7–F74 excluding ORTHOGONAL_AXES (diagnostic/toolbox axes)
+ *   - TOOLBOX_FALSIFIERS:    F7–F77 excluding ORTHOGONAL_AXES (diagnostic/toolbox axes)
  *   - createFalsifiers(thresholdOverrides = {}, baseFalsifiers = DEFAULT_FALSIFIERS)
  *
  * Zero external dependencies. Pure ES Module.
@@ -35,7 +35,7 @@ export const DEFAULT_FALSIFIERS = Object.freeze([
   ...ACOUSTICS_FALSIFIERS,        // F49–F56
   ...FATIGUE_FALSIFIERS,          // F57–F65
   ...MEASURE_FALSIFIERS,          // F66–F70
-  ...LEGATO_FALSIFIERS,          // F71–F74
+  ...LEGATO_FALSIFIERS,          // F71–F77
 ]);
 
 /**
