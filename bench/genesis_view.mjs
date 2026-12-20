@@ -1,6 +1,6 @@
 const esc=s=>String(s??"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
 const fmt=v=>Number.isFinite(v)?String(+v.toFixed(4)):"—";
-const names={resonance:"響き",sieve:"篩",corpus:"声の手本",parallel:"並列実験",hikkoshi:"引越",kuda:"KUDA"};
+const names={small_steps:"半dB実験",resonance:"響き",sieve:"篩",corpus:"声の手本",parallel:"並列実験",hikkoshi:"引越",kuda:"KUDA"};
 const situations={clean:"無加工",tilt:"帯域の偏り",flat:"平坦化",chaos:"帯域の乱れ",candidate:"響き班の調整音"};
 const details=(title,obj)=>obj==null?"":`<details><summary>${esc(title)}</summary><pre>${esc(JSON.stringify(obj,null,2))}</pre></details>`;
 
@@ -22,9 +22,32 @@ function dropouts(original) {
     <audio controls preload="none" src="${esc(c.file)}"></audio>`).join("")}</details>`;
 }
 
+function stepTitle(m) {
+  if(!m.step) return "";
+  const s=m.settings;
+  if(s.mode==="control") return "無加工";
+  if(s.mode==="seam") return "継ぎ目 −0.5 dB";
+  return s.hz.join("〜")+" Hz "+(s.db>0?"+":"")+s.db+" dB";
+}
+
+function stepPanel(m) {
+  if(!m.step) return "";
+  const {ranges,joins,unverified,bytes}=m.step;
+  const play=(side,start)=>`<button data-side="${side}" data-time="${Math.max(0,start/100-.18)}">${side?"候補":"基準"} ▶</button>`;
+  return `<section><p>${esc(m.settings.question)}　${bytes?"部分音の振幅を "+bytes+" 箇所変更":"設計図も音声も基準と一致"}。
+    ${unverified?"素材履歴が不足した境界を "+esc(unverified)+" 件見送り。":""}</p>
+    ${ranges.length?`<div class="scroll"><table><thead><tr><th>設計図の変更区間</th><th>変更した部分音の範囲</th><th>同じ位置から聴く</th></tr></thead><tbody>
+    ${ranges.map(r=>`<tr><td>${r.start*10}〜${r.end*10} ms</td><td>${r.lo}〜${r.hi} Hz</td><td>${play(0,r.start)} ${play(1,r.start)}</td></tr>`).join("")}
+    </tbody></table></div>`:""}
+    ${joins.length?`<details open><summary>境界の設計上のレベル差（右 − 左）</summary>
+    ${joins.map(j=>`<p>${j.boundary*10} ms ・素材 ${esc(j.sources.join(" → "))} ・ ${fmt(j.jump_db)} → ${fmt(j.after_db)} dB</p>`).join("")}</details>`:""}
+    <p><a href="axes-steps-${m.i}.html">同じ台詞で実験を横断して測定軸を見る →</a></p>
+    ${details("共通ゲインとファイル照合記録",{...m.step,renderer:m.renderer})}</section>`;
+}
+
 function panel(row,labels) {
   const {info:m,before,after,reference:r}=row;
-  const title=names[m.method]+" "+(situations[m.scenario]??"");
+  const title=names[m.method]+" "+stepTitle(m)+(situations[m.scenario]??"");
   const corpus=m.method==="corpus";
   const keys=Object.keys(row.delta);
   const fields=keys.map(k=>{
@@ -43,7 +66,7 @@ function panel(row,labels) {
     <div class="players">${player(m.method==="sieve"?"補正前":"ぬくみ・基準",row.audio[0],before,m.asr?.base)}
     ${player(corpus?"VOICEVOX":m.method==="sieve"?"補正後":"ぬくみ・候補",row.audio[1],after,m.asr?.candidate)}
     ${r?player(r.kind,r.file,r.measurement):""}</div>
-    ${dropouts(m.originalASR)}\n    <h3>何を変えたか</h3>
+    ${dropouts(m.originalASR)}\n    <h3>何を変えたか</h3>${stepPanel(m)}
     ${f?(f.aligned?`<p>FS01 の同じ位置で ${f.changed} フレームに差。${f.firstMs!=null?"最初の差は "+f.firstMs+" ms。":""}
     周波数 ${f.counts.frequency} ・振幅 ${f.counts.magnitude} ・位相 ${f.counts.phase} ・残差 ${f.counts.residual}（重複あり）</p>`:"<p>FS01 の長さが違うため位置比較を省略。</p>"):""}
     ${m.changed===false?"<p>FS01 は基準と同一。</p>":""}
@@ -68,7 +91,7 @@ button{font-size:.85rem;margin:2px}details{margin:8px 0}pre{white-space:pre-wrap
 .scroll{overflow:auto}table{width:100%;font-size:14px;font-variant-numeric:tabular-nums;border-collapse:collapse}
 td,th{padding:8px;border-bottom:1px solid #dce4e2;white-space:nowrap;text-align:right}td:first-child,th:first-child{text-align:left}
 </style><nav><h1>yata　×　Genesis</h1><a href="genesis.json">全測定データ</a></nav>
-<label>比較を選ぶ　<select>${rows.map((r,i)=>`<option value="${i}">${esc(r.info.group)} ・ ${names[r.info.method]} ・ 文 ${r.info.i}　${esc(r.info.text)}</option>`).join("")}</select></label>
+<label>比較を選ぶ　<select>${rows.map((r,i)=>`<option value="${i}">${esc(r.info.group)} ・ ${names[r.info.method]} ${esc(stepTitle(r.info))} ・ 文 ${r.info.i}　${esc(r.info.text)}</option>`).join("")}</select></label>
 ${rows.map(r=>panel(r,labels)).join("")}
 <script>
 const select=document.querySelector("select"), all=document.querySelectorAll("article");
@@ -76,7 +99,7 @@ const stop=except=>document.querySelectorAll("audio").forEach(a=>{if(a!==except)
 select.onchange=()=>{stop();all.forEach((a,i)=>a.hidden=i!==select.selectedIndex)};
 for(const audio of document.querySelectorAll("audio")) audio.onplay=()=>stop(audio);
 for(const button of document.querySelectorAll("button")) button.onclick=()=>{
- const a=button.closest(".player").querySelector("audio");a.currentTime=Number(button.dataset.time);a.play();
+ const a=button.dataset.side===undefined?button.closest(".player").querySelector("audio"):button.closest("article").querySelectorAll(".players audio")[Number(button.dataset.side)];a.currentTime=Number(button.dataset.time);a.play();
 };
 select.onchange();
 </script></html>`;
