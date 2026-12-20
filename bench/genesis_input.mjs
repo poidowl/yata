@@ -1,3 +1,4 @@
+import {stepTrace} from "./step_trace.mjs";
 import {existsSync,readFileSync} from "node:fs";
 import {join} from "node:path";
 
@@ -38,14 +39,19 @@ export function* comparisons(root,{study,clip}={}) {
       if(error || (study && id!==study)) continue;
       check(id,/^r[1-9]\d*-[1-9]\d*$/);
       const method=spec.method;
-      if(!["resonance","sieve","hikkoshi","kuda"].includes(method)) continue;
+      if(!["resonance","sieve","hikkoshi","kuda","small_steps"].includes(method)) continue;
       const dir=join(root,id), result=json(join(dir,"result.json"));
       const clips=new Map((result.clips??[]).map(c=>[c.id,c]));
       for(const feature of result.features) {
         const i=clipNumber(feature.id);
         if(!want(i)) continue;
         const record={i,method,study:id,settings:spec,feature,originalASR:originalASR.get(i)};
-        if(method==="resonance") {
+        if(method==="small_steps") {
+          const folder=join(dir,String(i)), c=clips.get(i);
+          yield {...record,group:id,base:join(folder,"base.wav"),after:join(folder,"candidate.wav"),
+            text:c.text,trace:c.trace,settings:{...spec,...c.settings},
+            step:stepTrace(folder,c),renderer:result.renderer};
+        } else if(method==="resonance") {
           yield {...record,group:id,base:join(dir,"base-"+i+".wav"),after:join(dir,i+".wav"),
             teacher:join(dir,"target-"+i+".wav"),settings:{...spec,bands:result.summary.bands,gain_db:result.summary.gain_db}};
         } else if(method==="sieve") {
