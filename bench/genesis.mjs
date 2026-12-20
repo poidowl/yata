@@ -70,6 +70,15 @@ for(const {base,after,teacher,original,group,i,...meta} of trials) {
   }
   if(!groups.has(group)) groups.set(group,[]);
   groups.get(group).push(row);
+  if(meta.step) {
+    // Across recipes, keep the same text, code and baseline rendering fixed.
+    const key="steps-"+i;
+    if(!groups.has(key)) groups.set(key,[]);
+    const first=groups.get(key)[0]?.info.step;
+    if(first && (first.before!==meta.step.before || first.baseAudio!==meta.step.baseAudio))
+      throw Error("Different baselines for clip "+i);
+    groups.get(key).push(row);
+  }
   console.log(id);
 }
 const audits=[];
