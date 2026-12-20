@@ -11,6 +11,30 @@
 
 ---
 
+## yata で Genesis を映す
+
+[TTS-LABO の Genesis](https://github.com/poidowl/TTS-LABO/tree/Genesis/concepts/genesis) がローカルに保存したフォルダを1つ指定する。Node 20 以上。合成エンジンや音声サービスの再起動は不要。
+
+```sh
+node bench/genesis.mjs /path/to/institute-XXXX ./mirror-01
+node bench/genesis.mjs /path/to/corpus-XXXX ./mirror-02 --clip 0
+node bench/genesis.mjs /path/to/parallel-XXXX ./mirror-03 --study 1-D
+```
+
+新規出力先の index.html を開く。台詞と実験を選び、音の谷・音色変化のピーク付近を再生、判定が切り替わった軸と根拠、処理式と素材履歴を見比べる。画面下のリンクで同じ実験の比較を直交性の画面に渡す。結果は genesis.json、軸の重なりは axes-*.json にも保存する。入力は変更しない。**音声、台詞、素材番号や認識結果を含むため、出力も非公開のローカル領域に置く。** HTML は外部通信不要。
+
+| 入力 | 左 → 右 | 補足 |
+| --- | --- | --- |
+| corpus.json | ぬくみ → VOICEVOX | 素材の対応と手本との差 |
+| registry.json の resonance | 基準 → 調整音 | 第3音は VOICEVOX。帯域境界と調整量を表示 |
+| registry.json の sieve | 補正前 → 補正後 | 第3音は元のぬくみ。無加工・平坦化・帯域の偏り・乱れ・響き班の音を別々に集計 |
+| registry.json の hikkoshi / kuda | 再描画した基準 → 候補 | [TTS-LABO #30](https://github.com/poidowl/TTS-LABO/pull/30) 形式。再認識結果があれば併記 |
+| results.json | base → 各案 | 既定は最後の周。--study で別の案も指定可能 |
+
+--clip は0始まりの文番号。研究所の --study は r1-1 等のID。研究所では比較音のある完了済み研究が対象で、ASR だけの実行には対応しない。同じ台帳の最初の ASR 結果を文番号で結び、脱落候補の切り出しがあれば再生できる。元音の認識結果と候補の再認識は別々に表示する。
+
+手本を含む組は48 kHz のぬくみを低域通過後24 kHzに間引いて測る。ほかは48 kHz。再生は元ファイルを使う。軸ごとの「距離の縮小」は基準と参照の絶対差から、比較音と参照の絶対差を引いたもの。聴感の改善を保証しない。並列実験の FS01 は同じ長さのパケットで10 msごとの同じ格納位置を比較する。素材やタイミングが変われば別の音同士が対応しうる。差のあったフィールドから原因を断定しない。配信への自動反映なし。
+
 ## 測定軸の直交性を調べる
 
 同じ素材を少しずつ変えたとき、どの測定器が一緒に動き、どの測定器だけが反応するか。既存の判定を変えずに調べる。ここでの直交性は応答ベクトルの角度を指す。聴き手の好みと独立な表現の自由度を扱う ORTHOGONAL_AXES は従来どおり。

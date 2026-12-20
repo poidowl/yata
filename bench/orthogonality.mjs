@@ -1,10 +1,9 @@
 import {renderAudit} from "./orthogonality_view.mjs";
-import {copyFileSync, readFileSync, mkdirSync, writeFileSync} from "node:fs";
+import {copyFileSync, mkdirSync, writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {decodeWavBuffer, encodeWavBuffer} from "../src/wav.mjs";
-import {analyzeSamples} from "../src/report.mjs";
-import {extractAudioProfile} from "../src/features.mjs";
-import {auditResponses, spectralMotion} from "../src/orthogonality.mjs";
+import {responseLab} from "./response.mjs";
+import {auditResponses} from "../src/orthogonality.mjs";
 
 const args=process.argv.slice(2);
 const paired=args[0]==="--pairs";
@@ -13,38 +12,8 @@ const [dir,...files]=args;
 if (!files.length || (paired && files.length%2))
   throw Error("Usage: node bench/orthogonality.mjs [--pairs] NEW_DIR WAV... (pairs: before after ...)");
 mkdirSync(dir,{mode:0o700});
-const labels={dip:"短い谷 dB",contour:"ゆっくりした強弱 dB",motion:"音色変化の局所実効次元"};
-const rows=[], excluded={}, sources=[];
-function read(name) {
-  const {samples,sampleRate,channels}=decodeWavBuffer(readFileSync(name));
-  if (!samples.length || !samples.every(Number.isFinite)) throw Error("Invalid WAV");
-  return {samples,sampleRate,channels,numChannels:channels.length};
-}
-
-function measure({samples,sampleRate,channels}) {
-  const {features,falsifiers}=analyzeSamples(samples,sampleRate,{channels});
-  const motion=spectralMotion(extractAudioProfile(samples,sampleRate));
-  const score={dip:features.phraseFlow.dipP90Db,contour:features.phraseFlow.contourRangeDb,
-    motion:motion.p90};
-  const fired={};
-  for (const f of falsifiers) {
-    const key=f.id.split("_")[0];
-    if (f.gate || key==="F30") { excluded[key]=f.gate?.tag ?? "orthogonal"; continue; }
-    labels[key]=f.name ?? f.id;
-    score[key]=f.observed ? f.score : null;
-    if (f.observed) fired[key]=f.triggered;
-  }
-  return {score,fired,peakMotionSec:motion.peakSec,worstDipSec:features.phraseFlow.worstDipSec};
-}
-
-function contrast(id,before,after,audio) {
-  const delta={}, flips={};
-  for (const [key,v] of Object.entries(before.score)) {
-    delta[key]=Number.isFinite(v) && Number.isFinite(after.score[key]) ? after.score[key]-v : null;
-    if (key in before.fired && key in after.fired) flips[key]=before.fired[key]!==after.fired[key];
-  }
-  rows.push({id,audio,before,after,delta,flips});
-}
+const {labels,rows,excluded,measure,read,contrast}=responseLab();
+const sources=[];
 
 function rms(x) {
   return Math.sqrt(x.reduce((s,v)=>s+v*v,0)/x.length);
