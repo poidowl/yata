@@ -45,16 +45,19 @@ yata は「明らかにアカン音」を見つける道具です。**点数そ�
 2. **調整用と確認用の音を分ける。** 閾値・ガード・表示選びに使ってよいのは `manifest.json` と `tuning_pd_cc0_manifest.json` だけ。`heldout_pd_cc0_manifest.json` は `bench/real_audio_audit/run_heldout.mjs` で確かめるだけ。見て何かを直したら、そのクリップは tuning へ移す（`ho_whisper` → `tu_whisper` が前例）。`test/gate.test.mjs` が src/test 内の held-out ID 混入を検出します。
 3. **最後は耳か ASR で決める。** 合否は core-6（F1–F6）だけ。診断軸の増減で「良くなった」とは言わない。方向が変わるときだけ 10 秒の A/B を 1 本。
 
-## 現在の見張りメモ（オブザーバー引き継ぎ用・2026-11-24）
+## 現在の見張りメモ（オブザーバー引き継ぎ用・2026-12-26）
 
-- **現行安定版**: `main`（`v0.12.0` — 65軸直交ミラー `F1`–`F65` + Sound Kind / Peacock 5羽根 / 純JS数学3レンズ）
-- **最新開発ブランチ**: `dev/v0.12`（`main` へマージ済み）
-  - **実装済み（v0.2 → v0.12）**:
+- **現行安定版**: `main`（`v0.13.0` — 74軸直交ミラー `F1`–`F74` + `bench/genesis.mjs` + `bench/orthogonality.mjs`）
+- **最新開発ブランチ**: `dev/v0.14`（`poidowl/TTS-LABO` & `poidowl/genesis` `v2.8.0-operators` 非拒否物理レンズ持ち帰り）
+  - **実装済み（v0.2 → v0.14）**:
+    - **v0.14 TTS-LABO & Genesis `v2.8.0-operators` 非拒否物理レンズ (`src/lenses/`)**:
+      - `MIMI 0.1`（`mimi.mjs`）、`Link 01`（`cross_band_link.mjs`）、`Air-Caress 1D`（`air_caress.mjs`）、`Flight SVD & Vowel Sobriety`（`vowel_svd_flight.mjs`）、`3層対数ラグ RGB 骨格`（`lag_rgb.mjs`）、`Genesis 演算子 & GVOX/FS01/JSON 監査`（`genesis_vessel.mjs`）をオンデマンド（`--lenses` / `--lag-png` / `--lag-svg` / `--inspect-genesis` / `includeLenses: true`）で追加。
+      - Core-6（`F1`–`F6`）の合否・既存 `F1`–`F74`・`extractFeatures()` 速度・`renderTextVision()` 行数予算は一切変更なし。
     - **v0.12 PD/CC0 日本語実音ゲート拡充 & 非拒否レンズ群**:
       - Archive.org LibriVox の PD/CC0 日本語朗読で tuning 4本・held-out 2本を拡充し、`src/falsifiers/gate.mjs` を再生成（`n=11`）。`F65`（`hfBandWaveKurt`）を有声母音核中央値（`f0 >= 155 Hz`, `hfRatio < 0.35`）へ改善し誤爆率 `1/11` で `tokiko_derived` 卒業。
       - `computeSoundKind`（`music`/`speech`/`whisper`/`ambient_fx`/`silent`）と `computePeacockProfile`（非拒否5羽根自由度マップ：`silk`/`intimacy`/`dandy`/`fragile`/`alive`）を追加し、`--view compact/full` へ配線。
       - 純JS・ゼロ依存の3数学レンズ（非拒否）を追加：`computeBicoherence`（正規化バイコヒーレンス）、`computeScatteringTexture`（Mel上の2次ウェーブレット散乱変調テクスチャ）、`computePermutationEntropy`（Bandt–Pompe $m=3$ 順列エントロピー）。
-    - 65軸検出器（`F1`–`F65`）の階層分離：**Core-6（`ORIGINAL_6_FALSIFIERS`）**／**診断ツールボックス（`TOOLBOX_FALSIFIERS`: F7–F65 から直交軸を除く58軸）**／**直交軸マップ（`ORTHOGONAL_AXES`: `F30` ステレオ逆相）**
+    - 74軸検出器（`F1`–`F74`）の階層分離：**Core-6（`ORIGINAL_6_FALSIFIERS`）**／**診断ツールボックス（`TOOLBOX_FALSIFIERS`: F7–F74 から直交軸を除く67軸）**／**直交軸マップ（`ORTHOGONAL_AXES`: `F30` ステレオ逆相）**
     - **判定ポリシー（既定 = `core_veto`）**: `--policy core_veto|shelf_veto|veto_all`
       - `core_veto`（コード既定値）: 基本6軸のみでハード拒否し、ツールボックス軸は診断ヒントとして非拒否で併記
       - `shelf_veto`（`--policy shelf_veto --contested ...`）: Protected Shelf で `CONTESTED` になった軸の拒否権を自動停止し、クリア済み軸のみで判定

@@ -19,7 +19,31 @@
 node bench/genesis.mjs /path/to/institute-XXXX ./mirror-01
 node bench/genesis.mjs /path/to/corpus-XXXX ./mirror-02 --clip 0
 node bench/genesis.mjs /path/to/parallel-XXXX ./mirror-03 --study 1-D
+node bench/genesis.mjs /path/to/genesis-pairs ./mirror-04
 ```
+
+### TTS-LABO & Genesis v2.8.0-operators 物理レンズ（v0.14・非拒否）
+
+[`poidowl/TTS-LABO`](https://github.com/poidowl/TTS-LABO) と [`poidowl/genesis`](https://github.com/poidowl/genesis)（`v2.8.0-operators`）から持ち帰った、依存ゼロ・純 JS の **非拒否（non-veto）物理レンズ群** を `src/lenses/` に収録しています。`core_veto`（`F1`–`F6`）の合否や既存 `F1`–`F74` 閾値、`extractFeatures()` の処理速度、`renderTextVision()` の行数制限（`micro <= 15` / `compact <= 32`）には影響しません。
+
+| レンズ | モジュール | 測るもの |
+| --- | --- | --- |
+| **MIMI 0.1** | `src/lenses/mimi.mjs` | 5次 Butterworth 3 kHz HPF の 5 ms フレーム突出（SOLO `+15 dB` / 任意 REF `+9 dB`） |
+| **Link 01** | `src/lenses/cross_band_link.mjs` | LR4 3 kHz 分割の低域×高域 10 ms 包絡差分コサイン類似度（帯域ズレ検出） |
+| **Air-Caress 1D** | `src/lenses/air_caress.mjs` | 48 kHz 1D 躍度比・曲率・1.85–5.6 kHz クリック波高率・ポーズ呼吸床 |
+| **Flight SVD & シラフ度** | `src/lenses/vowel_svd_flight.mjs` | 連続声門位相 28帯域 ERB SVD（`tractSvd90`）と咽頭ホンク／ろれつ崩壊監査、`KOE1` 直接解析 |
+| **3層対数ラグ RGB 骨格** | `src/lenses/lag_rgb.mjs` | 零FFT `0.25–760 ms` の声道長骨格・声門閉鎖非対称 `R`・乱流 `B`・長ラグ再帰（PNG/SVG 出力） |
+| **Genesis 演算子 & GVOX 検査** | `src/lenses/genesis_vessel.mjs` | 盲目 PCM→`alpha`/`condensationS`/`sigma`/`lambdaEst`/フレーズ傾斜フロー抽出、および `GVOX v1`（2,953 B QR ゲノム）・`.vessel.json`・`.voicelaws.json`・`.lawbook.json`・`FS01` 監査 |
+
+```sh
+node unkawaii_detector.mjs voice.wav --lenses
+node unkawaii_detector.mjs voice.wav --view compact --lenses --lag-png lag.png --lag-svg lag.svg
+node unkawaii_detector.mjs --compare before.wav after.wav --lenses
+node unkawaii_detector.mjs --inspect-genesis /path/to/orphan.gvox.txt
+node unkawaii_detector.mjs --inspect-genesis /path/to/orphan.voicelaws.json
+```
+
+`bench/genesis.mjs` は `pairs.json`（`{ id?, text?, base, after, teacher?, gvox?, voicelaws? }` の配列）も受け取り、新レンズの記述値（`mimiDb` / `linkCos` / `caress` / `tractSvd` / `sobriety` / `lagAsym`）を並べて比較します。
 
 新規出力先の index.html を開く。台詞と実験を選び、音の谷・音色変化のピーク付近を再生、判定が切り替わった軸と根拠、処理式と素材履歴を見比べる。画面下のリンクで同じ実験の比較を直交性の画面に渡す。結果は genesis.json、軸の重なりは axes-*.json にも保存する。入力は変更しない。**音声、台詞、素材番号や認識結果を含むため、出力も非公開のローカル領域に置く。** HTML は外部通信不要。
 

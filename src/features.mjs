@@ -8,6 +8,7 @@
 import { measurePhraseFlow } from "./phrase_flow.mjs";
 import {
   fftRadix2,
+  realFftHalf,
   hannWindow,
   computeMelFilterbank,
   estimateF0Parabolic,
@@ -239,30 +240,35 @@ function resolveTailRefRms(frames, maxRms) {
   return maxRms;
 }
 
+const hannCache = new Map();
+const melFbCache = new Map();
+
+function getCachedHannWindow(size) {
+  let w = hannCache.get(size);
+  if (!w) {
+    w = hannWindow(size);
+    hannCache.set(size, w);
+  }
+  return w;
+}
+
+function getCachedMelFilterbank(fftSize, sampleRate, melBands, fMin, fMax) {
+  const key = `${fftSize}|${sampleRate}|${melBands}|${fMin}|${fMax}`;
+  let fb = melFbCache.get(key);
+  if (!fb) {
+    fb = computeMelFilterbank(fftSize, sampleRate, melBands, fMin, fMax);
+    melFbCache.set(key, fb);
+  }
+  return fb;
+}
+
 /**
- * Core single-pass STFT + frame analysis shared by extractAudioProfile and extractFeatures.
+ * Global waveform scan & sanitization into monomorphic Float32Arrays (`clean` and `norm`)
+ * kept in a dedicated helper so V8 TurboFan optimizes the sample loop without OSR deopting
+ * runCoreAnalysis.
  */
-function runCoreAnalysis(samplesInput, sampleRateInput, opts = {}) {
-  const samples = samplesInput ?? new Float32Array(0);
-  const n = samples.length;
-  const sampleRate = Number.isFinite(sampleRateInput) && sampleRateInput > 0 ? sampleRateInput : 44100;
-  const durationSec = n / sampleRate;
-
-  const hopMs = opts.hopMs ?? 10;
-  const melBands = opts.melBands ?? 48;
-  const fMin = opts.fMin ?? 30;
-  const fMax = opts.fMax ?? 8000;
-
-  const frameSize = Math.max(256, Math.round(sampleRate * 0.025)); // 25ms (v0.1 exact)
-  const hopSize = Math.max(128, Math.round(sampleRate * (hopMs / 1000))); // 10ms (v0.1 exact)
-  const hopSec = hopSize / sampleRate;
-  const fftSize = opts.fftSize
-    ? nextPow2(Math.max(256, opts.fftSize))
-    : nextPow2(Math.max(512, frameSize));
-  const halfBins = (fftSize >> 1) + 1;
-  const binHz = sampleRate / fftSize;
-
-  // Global waveform scan: peak, clipCount, maxSampleJump, DC offset, exact flat-top clipping, click jumps
+function scanWaveformGlobal(samples, n) {
+  const clean = new Float32Array(n);
   let peak = 0;
   let clipCount = 0;
   let maxSampleJump = 0;
@@ -270,16 +276,18 @@ function runCoreAnalysis(samplesInput, sampleRateInput, opts = {}) {
   let diffSqAll = 0;
   let maxRawDiff = 0;
   let maxRawDiffIdx = 0;
+  let prev = 0;
 
   for (let i = 0; i < n; i++) {
-    const x = Number.isFinite(samples[i]) ? samples[i] : 0;
-    const a = Math.abs(x);
+    const raw = samples[i];
+    const x = Number.isFinite(raw) ? raw : 0;
+    clean[i] = x;
+    const a = x < 0 ? -x : x;
     sumAll += x;
     if (a > peak) peak = a;
     if (a >= 0.995) clipCount++;
     if (i > 0) {
-      const prev = Number.isFinite(samples[i - 1]) ? samples[i - 1] : 0;
-      const d = Math.abs(x - prev);
+      const d = x >= prev ? x - prev : prev - x;
       diffSqAll += d * d;
       if (d > maxSampleJump) maxSampleJump = d;
       if (d > maxRawDiff) {
@@ -287,12 +295,13 @@ function runCoreAnalysis(samplesInput, sampleRateInput, opts = {}) {
         maxRawDiffIdx = i;
       }
     }
+    prev = x;
   }
 
   const dcOffset = n > 0 ? sumAll / n : 0;
   let acSqSum = 0;
   for (let i = 0; i < n; i++) {
-    const x = (Number.isFinite(samples[i]) ? samples[i] : 0) - dcOffset;
+    const x = clean[i] - dcOffset;
     acSqSum += x * x;
   }
   const acRms = n > 0 ? Math.sqrt(acSqSum / n) : 0;
@@ -310,15 +319,17 @@ function runCoreAnalysis(samplesInput, sampleRateInput, opts = {}) {
     const flatAmpThresh = 0.97 * peak;
     const flatDiffThresh = 1.5e-4 * peak;
     let runLen = 1;
-    let inPlateau = Math.abs(samples[0]) >= flatAmpThresh;
+    let inPlateau = Math.abs(clean[0]) >= flatAmpThresh;
     for (let i = 1; i < n; i++) {
-      const x = Number.isFinite(samples[i]) ? samples[i] : 0;
-      const prev = Number.isFinite(samples[i - 1]) ? samples[i - 1] : 0;
+      const x = clean[i];
+      const p = clean[i - 1];
+      const absX = x < 0 ? -x : x;
+      const absP = p < 0 ? -p : p;
       const sameHigh =
-        Math.abs(x) >= flatAmpThresh &&
-        Math.abs(prev) >= flatAmpThresh &&
-        Math.sign(x) === Math.sign(prev) &&
-        Math.abs(x - prev) <= flatDiffThresh;
+        absX >= flatAmpThresh &&
+        absP >= flatAmpThresh &&
+        (x > 0) === (p > 0) &&
+        Math.abs(x - p) <= flatDiffThresh;
       if (sameHigh) {
         if (!inPlateau) {
           inPlateau = true;
@@ -331,7 +342,7 @@ function runCoreAnalysis(samplesInput, sampleRateInput, opts = {}) {
           exactFlatSamples += runLen;
           clippedPeakCycles++;
         }
-        inPlateau = Math.abs(x) >= flatAmpThresh;
+        inPlateau = absX >= flatAmpThresh;
         runLen = 1;
       }
     }
@@ -346,15 +357,71 @@ function runCoreAnalysis(samplesInput, sampleRateInput, opts = {}) {
   const norm = new Float32Array(n);
   const invPeak = peak > 1e-6 ? 1 / peak : 1;
   for (let i = 0; i < n; i++) {
-    const x = Number.isFinite(samples[i]) ? samples[i] : 0;
-    norm[i] = x * invPeak;
+    norm[i] = clean[i] * invPeak;
   }
 
-  // Precompute STFT window & Mel filterbank
-  const win = hannWindow(fftSize);
-  const melFb = computeMelFilterbank(fftSize, sampleRate, melBands, fMin, fMax);
-  const re = new Float64Array(fftSize);
-  const im = new Float64Array(fftSize);
+  return {
+    clean,
+    norm,
+    peak,
+    clipCount,
+    maxSampleJump,
+    dcOffset,
+    dcToRmsRatio,
+    exactFlatRatio,
+    clippedPeakCycles,
+    diffSqAll,
+    maxRawDiff,
+    maxRawDiffIdx,
+  };
+}
+
+function bandDensity(powPrefix, halfBins, loBin, hiBin) {
+  const a = loBin < 1 ? 1 : loBin >= halfBins ? halfBins - 1 : loBin;
+  const b = hiBin < a ? a : hiBin >= halfBins ? halfBins - 1 : hiBin;
+  const diff = powPrefix[b + 1] - powPrefix[a];
+  return (diff > 0 ? diff : 0) / (b - a + 1);
+}
+
+/**
+ * Sum Math.log(pow[b] + 1e-18) across [lo, hi] using 8-way product batching (8x fewer log calls).
+ * Safe against Float64 underflow because (1e-18)^8 = 1e-144 >> 2.2e-308.
+ */
+function sumLogRange(pow, lo, hi) {
+  if (hi < lo) return 0;
+  let sum = 0;
+  let b = lo;
+  const end8 = hi - 7;
+  for (; b <= end8; b += 8) {
+    const prod =
+      (pow[b] + 1e-18) *
+      (pow[b + 1] + 1e-18) *
+      (pow[b + 2] + 1e-18) *
+      (pow[b + 3] + 1e-18) *
+      (pow[b + 4] + 1e-18) *
+      (pow[b + 5] + 1e-18) *
+      (pow[b + 6] + 1e-18) *
+      (pow[b + 7] + 1e-18);
+    sum += Math.log(prod);
+  }
+  let remProd = 1;
+  let remCnt = 0;
+  for (; b <= hi; b++) {
+    remProd *= pow[b] + 1e-18;
+    remCnt++;
+  }
+  if (remCnt > 0) sum += Math.log(remProd);
+  return sum;
+}
+
+/**
+ * Single-pass STFT + per-frame feature extraction using packed real FFT.
+ */
+function runStftFrameLoop(clean, norm, n, sampleRate, frameSize, hopSize, fftSize, halfBins, binHz, win, melFb) {
+  const melBands = melFb.melBands;
+  const winBuf = new Float64Array(fftSize);
+  const halfRe = new Float64Array(halfBins);
+  const halfIm = new Float64Array(halfBins);
   const mag = new Float32Array(halfBins);
   const pow = new Float32Array(halfBins);
   const powPrefix = new Float64Array(halfBins + 1);
@@ -412,6 +479,9 @@ function runCoreAnalysis(samplesInput, sampleRateInput, opts = {}) {
   const meanPow = new Float64Array(halfBins);
   const peakPow = new Float64Array(halfBins);
   const meanLogMag = new Float64Array(halfBins);
+  const logMagProd = new Float64Array(halfBins);
+  logMagProd.fill(1);
+  let logMagBatch = 0;
   let specFrameCount = 0;
 
   let prevMelNorm = null;
@@ -438,7 +508,7 @@ function runCoreAnalysis(samplesInput, sampleRateInput, opts = {}) {
     for (let j = 0; j < frameSize; j++) {
       const idx = start + j;
       const x = norm[idx];
-      const raw = samples[idx];
+      const raw = clean[idx];
       const raw2 = raw * raw;
       sumSq += x * x;
       rawSumSq += raw2;
@@ -492,40 +562,31 @@ function runCoreAnalysis(samplesInput, sampleRateInput, opts = {}) {
     for (let k = 0; k < fftSize; k++) {
       const idx = winStart + k;
       const sampleVal = idx >= 0 && idx < n ? norm[idx] - winMean : 0;
-      re[k] = sampleVal * win[k];
-      im[k] = 0;
+      winBuf[k] = sampleVal * win[k];
     }
-    fftRadix2(re, im);
+    realFftHalf(winBuf, halfRe, halfIm, fftSize);
 
     let totalPow = 0;
     let magSum = 0;
     let weightedFreqSum = 0;
-    let logPowSum = 0;
-    let mhLogSum = 0;
-    let coreLogSum = 0;
     let domBin = 1;
     let domMag = 0;
     const accumulateSpec = rms > 0.02;
 
     powPrefix[0] = 0;
     for (let b = 0; b < halfBins; b++) {
-      const rr = re[b];
-      const ii = im[b];
+      const rr = halfRe[b];
+      const ii = halfIm[b];
       const p = (rr * rr + ii * ii) * invFftSq;
       const m = Math.sqrt(p);
       mag[b] = m;
       pow[b] = p;
       powPrefix[b + 1] = powPrefix[b] + p;
 
-      let logP = -41.44653167389282; // Math.log(1e-18)
       if (b >= 1) {
         totalPow += p;
         magSum += m;
         weightedFreqSum += b * binHz * m;
-        logP = Math.log(p + 1e-18);
-        logPowSum += logP;
-        if (b >= b1000 && b <= b4000) mhLogSum += logP;
-        if (b >= b300 && b <= b2200) coreLogSum += logP;
         if (b >= minDomBin && m > domMag) {
           domMag = m;
           domBin = b;
@@ -534,10 +595,39 @@ function runCoreAnalysis(samplesInput, sampleRateInput, opts = {}) {
       if (accumulateSpec) {
         meanPow[b] += p;
         if (p > peakPow[b]) peakPow[b] = p;
-        meanLogMag[b] += 0.5 * (b >= 1 ? logP : Math.log(p + 1e-18));
+        logMagProd[b] *= p + 1e-18;
       }
     }
-    if (accumulateSpec) specFrameCount++;
+
+    let logPowSum = 0;
+    let mhLogSum = 0;
+    let coreLogSum = 0;
+    if (1 <= b300 && b300 < b1000 && b1000 <= b2200 && b2200 < b4000 && b4000 < halfBins) {
+      const s1 = sumLogRange(pow, 1, b300 - 1);
+      const s2 = sumLogRange(pow, b300, b1000 - 1);
+      const s3 = sumLogRange(pow, b1000, b2200);
+      const s4 = sumLogRange(pow, b2200 + 1, b4000);
+      const s5 = sumLogRange(pow, b4000 + 1, halfBins - 1);
+      coreLogSum = s2 + s3;
+      mhLogSum = s3 + s4;
+      logPowSum = s1 + coreLogSum + s4 + s5;
+    } else {
+      logPowSum = sumLogRange(pow, 1, halfBins - 1);
+      mhLogSum = sumLogRange(pow, Math.max(1, b1000), b4000);
+      coreLogSum = sumLogRange(pow, Math.max(1, b300), b2200);
+    }
+
+    if (accumulateSpec) {
+      specFrameCount++;
+      logMagBatch++;
+      if (logMagBatch === 8) {
+        for (let b = 0; b < halfBins; b++) {
+          meanLogMag[b] += 0.5 * Math.log(logMagProd[b]);
+          logMagProd[b] = 1;
+        }
+        logMagBatch = 0;
+      }
+    }
 
     const domHz = domMag > 1e-9 ? domBin * binHz : 0;
     const spectralCentroidHz = magSum > 1e-12 ? weightedFreqSum / magSum : 0;
@@ -606,21 +696,20 @@ function runCoreAnalysis(samplesInput, sampleRateInput, opts = {}) {
       10 * Math.log10((powPrefix[b11000 + 1] - powPrefix[b2800]) / band80_11kPow + 1e-9);
 
     // F66–F70 measurement bands (power density, so unequal widths stay comparable)
-    const dens = (loBin, hiBin) => {
-      const a = Math.max(1, Math.min(halfBins - 1, loBin));
-      const b = Math.max(a, Math.min(halfBins - 1, hiBin));
-      const width = Math.max(1, b - a + 1);
-      return Math.max(0, powPrefix[b + 1] - powPrefix[a]) / width;
-    };
-    const hfAbove3kDb = 10 * Math.log10(dens(b3000, b8000) + 1e-18);
-    const refDens = dens(b500, b1500);
-    const relToRef = (d) => 10 * Math.log10((d + 1e-18) / (refDens + 1e-18));
-    const peakDens = dens(b2800, b3800);
-    const dipDens = dens(b4700, b5200);
-    const peakShoulder = 0.5 * (dens(b1800, b2500) + dens(b4000, b4500));
-    const dipShoulder = 0.5 * (dens(b4200, b4600) + dens(b5400, b6200));
-    const resPeakRelDb = relToRef(peakDens);
-    const resDipRelDb = relToRef(dipDens);
+    const hfAbove3kDb = 10 * Math.log10(bandDensity(powPrefix, halfBins, b3000, b8000) + 1e-18);
+    const refDens = bandDensity(powPrefix, halfBins, b500, b1500);
+    const peakDens = bandDensity(powPrefix, halfBins, b2800, b3800);
+    const dipDens = bandDensity(powPrefix, halfBins, b4700, b5200);
+    const peakShoulder =
+      0.5 *
+      (bandDensity(powPrefix, halfBins, b1800, b2500) +
+        bandDensity(powPrefix, halfBins, b4000, b4500));
+    const dipShoulder =
+      0.5 *
+      (bandDensity(powPrefix, halfBins, b4200, b4600) +
+        bandDensity(powPrefix, halfBins, b5400, b6200));
+    const resPeakRelDb = 10 * Math.log10((peakDens + 1e-18) / (refDens + 1e-18));
+    const resDipRelDb = 10 * Math.log10((dipDens + 1e-18) / (refDens + 1e-18));
     const resPeakPromDb = 10 * Math.log10((peakDens + 1e-18) / (peakShoulder + 1e-18));
     const resDipDepthDb = 10 * Math.log10((dipShoulder + 1e-18) / (dipDens + 1e-18));
 
@@ -633,8 +722,9 @@ function runCoreAnalysis(samplesInput, sampleRateInput, opts = {}) {
       const pCent = sumFP / band80_10kPow;
       let varF = 0;
       let m4F = 0;
+      const invBand = 1 / band80_10kPow;
       for (let b = b80; b <= b10000; b++) {
-        const pn = pow[b] / band80_10kPow;
+        const pn = pow[b] * invBand;
         const df = b * binHz - pCent;
         const df2 = df * df;
         varF += df2 * pn;
@@ -775,6 +865,79 @@ function runCoreAnalysis(samplesInput, sampleRateInput, opts = {}) {
       resDipDepthDb,
     });
   }
+
+  if (logMagBatch > 0) {
+    for (let b = 0; b < halfBins; b++) {
+      meanLogMag[b] += 0.5 * Math.log(logMagProd[b]);
+    }
+  }
+
+  return {
+    frames,
+    frameExtras,
+    dbMatrix,
+    times,
+    meanPow,
+    peakPow,
+    meanLogMag,
+    specFrameCount,
+    minDb,
+    maxDb,
+  };
+}
+
+/**
+ * Core single-pass STFT + frame analysis shared by extractAudioProfile and extractFeatures.
+ */
+function runCoreAnalysis(samplesInput, sampleRateInput, opts = {}) {
+  const samples = samplesInput ?? new Float32Array(0);
+  const n = samples.length;
+  const sampleRate = Number.isFinite(sampleRateInput) && sampleRateInput > 0 ? sampleRateInput : 44100;
+  const durationSec = n / sampleRate;
+
+  const hopMs = opts.hopMs ?? 10;
+  const melBands = opts.melBands ?? 48;
+  const fMin = opts.fMin ?? 30;
+  const fMax = opts.fMax ?? 8000;
+
+  const frameSize = Math.max(256, Math.round(sampleRate * 0.025)); // 25ms (v0.1 exact)
+  const hopSize = Math.max(128, Math.round(sampleRate * (hopMs / 1000))); // 10ms (v0.1 exact)
+  const hopSec = hopSize / sampleRate;
+  const fftSize = opts.fftSize
+    ? nextPow2(Math.max(256, opts.fftSize))
+    : nextPow2(Math.max(512, frameSize));
+  const halfBins = (fftSize >> 1) + 1;
+  const binHz = sampleRate / fftSize;
+
+  const {
+    clean,
+    norm,
+    peak,
+    clipCount,
+    maxSampleJump,
+    dcOffset,
+    dcToRmsRatio,
+    exactFlatRatio,
+    clippedPeakCycles,
+    diffSqAll,
+    maxRawDiff,
+    maxRawDiffIdx,
+  } = scanWaveformGlobal(samples, n);
+
+  const win = getCachedHannWindow(fftSize);
+  const melFb = getCachedMelFilterbank(fftSize, sampleRate, melBands, fMin, fMax);
+  const {
+    frames,
+    frameExtras,
+    dbMatrix,
+    times,
+    meanPow,
+    peakPow,
+    meanLogMag,
+    specFrameCount,
+    minDb,
+    maxDb,
+  } = runStftFrameLoop(clean, norm, n, sampleRate, frameSize, hopSize, fftSize, halfBins, binHz, win, melFb);
 
   // Active frames (exact v0.1 threshold)
   const maxRms = frames.reduce((m, f) => Math.max(m, f.rms), 0);
@@ -1021,6 +1184,7 @@ function runCoreAnalysis(samplesInput, sampleRateInput, opts = {}) {
   return {
     profile,
     samples,
+    clean,
     norm,
     n,
     sampleRate,
@@ -1688,10 +1852,206 @@ function computeLegatoMeasures(frames, frameExtras, dbMat, maxRms) {
   };
 }
 
+/**
+ * F65: High-frequency auditory-filter phase graininess (Patterson 1987 / Kohlrausch 1995)
+ * Measures median time-domain waveform kurtosis inside 1.2–4.5 kHz bandpass (2400 Hz, Q=0.8)
+ * specifically on voiced, non-sibilant vowel-core frames (f0 >= 155 Hz, hfRatio < 0.35).
+ */
+function measureF65PhaseGraininess(clean, n, sampleRate, maxRms, frames, hopSec) {
+  let hfBandWaveKurt = 3.0;
+  let hfBandWaveKurtCount = 0;
+  const f65Win = Math.max(128, Math.round(sampleRate * 0.021)); // ~21 ms regardless of sampleRate (504 @ 24 kHz)
+  if (n >= f65Win && sampleRate >= 8000 && maxRms > 1e-4 && frames.length > 0) {
+    const fc = 2400;
+    const Q = 0.8;
+    const w0 = (2 * Math.PI * fc) / sampleRate;
+    const alpha = Math.sin(w0) / (2 * Q);
+    const a0 = 1 + alpha;
+    const b0 = alpha / a0;
+    const b2 = -alpha / a0;
+    const a1 = (-2 * Math.cos(w0)) / a0;
+    const a2 = (1 - alpha) / a0;
+    const bp = new Float32Array(n);
+    let bx1 = 0, bx2 = 0, by1 = 0, by2 = 0;
+    for (let i = 0; i < n; i++) {
+      const xi = clean[i];
+      const yi = b0 * xi + b2 * bx2 - a1 * by1 - a2 * by2;
+      bp[i] = yi;
+      bx2 = bx1; bx1 = xi; by2 = by1; by1 = yi;
+    }
+    const win = f65Win;
+    const step = Math.max(64, Math.round(win * 0.5));
+    const hfRmsThr = Math.max(0.012, maxRms * 0.04);
+    const kVals = [];
+    for (let s = 0; s + win <= n; s += step) {
+      const centerSec = (s + win * 0.5) / sampleRate;
+      const fi = Math.min(frames.length - 1, Math.max(0, Math.round(centerSec / hopSec)));
+      const fr = frames[fi];
+      if (!fr || !fr.voiced || fr.f0 < 155 || fr.hfRatio >= 0.35) continue;
+      let e = 0;
+      for (let i = 0; i < win; i++) {
+        const v = bp[s + i];
+        e += v * v;
+      }
+      const r = Math.sqrt(e / win);
+      if (r < hfRmsThr) continue;
+      const invR = 1 / r;
+      let m4 = 0;
+      for (let i = 0; i < win; i++) {
+        const z = bp[s + i] * invR;
+        const z2 = z * z;
+        m4 += z2 * z2;
+      }
+      kVals.push(m4 / win);
+    }
+    hfBandWaveKurtCount = kVals.length;
+    if (kVals.length >= 4) {
+      kVals.sort((a, b) => a - b);
+      hfBandWaveKurt = kVals[Math.floor(kVals.length / 2)];
+    }
+  }
+  return { hfBandWaveKurt, hfBandWaveKurtCount };
+}
+
+/**
+ * F29: Distinct quantized amplitude levels in active frames over monomorphic Float32Array.
+ */
+function measureUniqueLevelRatio(clean, n, peak, activeIndices, hopSize) {
+  const activeCount = activeIndices.length;
+  if (!(peak > 1e-5 && activeCount > 0)) return 0;
+  const seen = new Uint8Array(1025);
+  let distinct = 0;
+  const scale = 512 / peak;
+  for (let k = 0; k < activeCount; k++) {
+    const startSample = activeIndices[k] * hopSize;
+    const endSample = Math.min(n, startSample + hopSize);
+    for (let i = startSample; i < endSample; i++) {
+      let q = Math.round(clean[i] * scale) + 512;
+      if (q < 0) q = 0;
+      else if (q > 1024) q = 1024;
+      if (seen[q] === 0) {
+        seen[q] = 1;
+        distinct++;
+        if (distinct === 1025) return 1;
+      }
+    }
+  }
+  return distinct / 1025;
+}
+
+const dct8Cache = new Map();
+
+function getCachedDct8(M) {
+  let table = dct8Cache.get(M);
+  if (!table) {
+    table = new Float64Array(8 * M);
+    for (let k = 0; k < 8; k++) {
+      const factor = (Math.PI * (k + 1)) / M;
+      for (let m = 0; m < M; m++) table[k * M + m] = Math.cos(factor * (m + 0.5));
+    }
+    dct8Cache.set(M, table);
+  }
+  return table;
+}
+
+/**
+ * Single fused pass over dbMatrix computing F45 (MFCC 1–8 velocity),
+ * F51 (deepest Mel band hole), F52 (mid-band flux jitter), and F58 (MFCC 5–8 std).
+ */
+function measureMelMfccDynamics(dbMat, frames, dynThr) {
+  let mfccVelMean = 0;
+  let spectralHoleDepthDb = 0;
+  let midBandFluxJitter = 0;
+  let upperMfccStd = 0;
+  if (!(Array.isArray(dbMat) && dbMat.length === frames.length && frames.length > 0 && dbMat[0].length >= 48)) {
+    return { mfccVelMean, spectralHoleDepthDb, midBandFluxJitter, upperMfccStd };
+  }
+
+  const M = dbMat[0].length;
+  const invM = 1 / M;
+  const dctCos = getCachedDct8(M);
+  const meanMel = new Float64Array(M);
+  const hiSums = new Float64Array(4);
+  const hiSqSums = new Float64Array(4);
+  const midDeltas = [];
+  let prevC = new Float64Array(8);
+  let currC = new Float64Array(8);
+  let hasPrev = false;
+  let prevMid = 0;
+  let velSum = 0;
+  let velCnt = 0;
+  let actMelCnt = 0;
+
+  for (let i = 0; i < frames.length; i++) {
+    if (frames[i].rms < dynThr) {
+      hasPrev = false;
+      continue;
+    }
+    const col = dbMat[i];
+    for (let m = 0; m < M; m++) meanMel[m] += col[m];
+    actMelCnt++;
+
+    let midMean = 0;
+    for (let m = 14; m <= 27; m++) midMean += col[m];
+    midMean /= 14;
+    if (hasPrev) midDeltas.push(Math.abs(midMean - prevMid));
+    prevMid = midMean;
+
+    for (let k = 0; k < 8; k++) {
+      let s = 0;
+      const baseOff = k * M;
+      for (let m = 0; m < M; m++) s += col[m] * dctCos[baseOff + m];
+      const v = s * invM;
+      currC[k] = v;
+      if (k >= 4) {
+        const hk = k - 4;
+        hiSums[hk] += v;
+        hiSqSums[hk] += v * v;
+      }
+    }
+
+    if (hasPrev) {
+      let ds = 0;
+      for (let k = 0; k < 8; k++) {
+        const d = currC[k] - prevC[k];
+        ds += d * d;
+      }
+      velSum += Math.sqrt(ds);
+      velCnt++;
+    }
+    const tmp = prevC;
+    prevC = currC;
+    currC = tmp;
+    hasPrev = true;
+  }
+
+  if (velCnt > 0) mfccVelMean = velSum / velCnt;
+  if (actMelCnt >= 5) {
+    for (let m = 0; m < M; m++) meanMel[m] /= actMelCnt;
+    for (let m = 10; m <= 34; m++) {
+      const neigh = 0.5 * (meanMel[m - 2] + meanMel[m + 2]);
+      const dip = neigh - meanMel[m];
+      if (dip > spectralHoleDepthDb) spectralHoleDepthDb = dip;
+    }
+    let hiStdSum = 0;
+    for (let k = 0; k < 4; k++) {
+      const mu = hiSums[k] / actMelCnt;
+      hiStdSum += Math.sqrt(Math.max(0, hiSqSums[k] / actMelCnt - mu * mu));
+    }
+    upperMfccStd = hiStdSum / 4;
+  }
+  if (midDeltas.length >= 6) {
+    const mm = meanOf(midDeltas);
+    midBandFluxJitter = stdOf(midDeltas, mm);
+  }
+  return { mfccVelMean, spectralHoleDepthDb, midBandFluxJitter, upperMfccStd };
+}
+
 export function extractFeatures(samples, sampleRate, opts = {}) {
   const core = runCoreAnalysis(samples, sampleRate, opts);
   const {
     profile,
+    clean,
     n,
     durationSec,
     fftSize,
@@ -2006,49 +2366,9 @@ export function extractFeatures(samples, sampleRate, opts = {}) {
     internalUnvoicedRatio = unvCnt / spanLen;
   }
 
-  // F45: MFCC 1–8 frame-to-frame articulatory velocity from dbMatrix (precomputed DCT cosines, zero per-frame alloc)
-  let mfccVelMean = 0;
-  if (Array.isArray(dbMat) && dbMat.length === frames.length && frames.length > 0 && dbMat[0].length >= 48) {
-    const M = dbMat[0].length;
-    const invM = 1 / M;
-    const dctCos = new Float64Array(8 * M);
-    for (let k = 0; k < 8; k++) {
-      const factor = (Math.PI * (k + 1)) / M;
-      for (let m = 0; m < M; m++) dctCos[k * M + m] = Math.cos(factor * (m + 0.5));
-    }
-    let prevC = new Float64Array(8);
-    let currC = new Float64Array(8);
-    let hasPrevC = false;
-    let velSum = 0;
-    let velCnt = 0;
-    for (let i = 0; i < frames.length; i++) {
-      if (frames[i].rms < dynThr) {
-        hasPrevC = false;
-        continue;
-      }
-      const col = dbMat[i];
-      for (let k = 0; k < 8; k++) {
-        let s = 0;
-        const baseOff = k * M;
-        for (let m = 0; m < M; m++) s += col[m] * dctCos[baseOff + m];
-        currC[k] = s * invM;
-      }
-      if (hasPrevC) {
-        let ds = 0;
-        for (let k = 0; k < 8; k++) {
-          const d = currC[k] - prevC[k];
-          ds += d * d;
-        }
-        velSum += Math.sqrt(ds);
-        velCnt++;
-      }
-      const tmp = prevC;
-      prevC = currC;
-      currC = tmp;
-      hasPrevC = true;
-    }
-    if (velCnt > 0) mfccVelMean = velSum / velCnt;
-  }
+  // F45, F51, F52, F58: Fused cached-DCT pass over dbMatrix (MFCC 1–8 velocity, Mel hole, mid flux jitter, MFCC 5–8 std)
+  const { mfccVelMean, spectralHoleDepthDb, midBandFluxJitter, upperMfccStd } =
+    measureMelMfccDynamics(dbMat, frames, dynThr);
 
   // F47: Internal pause duration CV
   let pauseDurCv = 1;
@@ -2104,74 +2424,7 @@ export function extractFeatures(samples, sampleRate, opts = {}) {
     if (preVals.length >= 2) preEchoRatio = meanOf(preVals);
   }
 
-  // F51: Deepest spectral band hole in mean active Mel spectrum (bands 10..34)
-  // F52: Mid-band flux jitter (rapid 500-2500 Hz micro-beating)
-  // F58: Upper formant MFCC 5-8 temporal std
-  let spectralHoleDepthDb = 0;
-  let midBandFluxJitter = 0;
-  let upperMfccStd = 0;
-  if (Array.isArray(dbMat) && dbMat.length === frames.length && frames.length > 0 && dbMat[0].length >= 48) {
-    const M = dbMat[0].length;
-    const meanMel = new Float64Array(M);
-    let actMelCnt = 0;
-    const midDeltas = [];
-    let prevMid = 0;
-    let hasPrevMid = false;
-
-    const invM = 1 / M;
-    const dctHi = new Float64Array(4 * M);
-    for (let k = 0; k < 4; k++) {
-      const factor = (Math.PI * (k + 5)) / M;
-      for (let m = 0; m < M; m++) dctHi[k * M + m] = Math.cos(factor * (m + 0.5));
-    }
-    const hiSums = new Float64Array(4);
-    const hiSqSums = new Float64Array(4);
-
-    for (let i = 0; i < frames.length; i++) {
-      if (frames[i].rms < dynThr) {
-        hasPrevMid = false;
-        continue;
-      }
-      const col = dbMat[i];
-      for (let m = 0; m < M; m++) meanMel[m] += col[m];
-      actMelCnt++;
-
-      let midMean = 0;
-      for (let m = 14; m <= 27; m++) midMean += col[m];
-      midMean /= 14;
-      if (hasPrevMid) midDeltas.push(Math.abs(midMean - prevMid));
-      prevMid = midMean;
-      hasPrevMid = true;
-
-      for (let k = 0; k < 4; k++) {
-        let s = 0;
-        const off = k * M;
-        for (let m = 0; m < M; m++) s += col[m] * dctHi[off + m];
-        const v = s * invM;
-        hiSums[k] += v;
-        hiSqSums[k] += v * v;
-      }
-    }
-
-    if (actMelCnt >= 5) {
-      for (let m = 0; m < M; m++) meanMel[m] /= actMelCnt;
-      for (let m = 10; m <= 34; m++) {
-        const neigh = 0.5 * (meanMel[m - 2] + meanMel[m + 2]);
-        const dip = neigh - meanMel[m];
-        if (dip > spectralHoleDepthDb) spectralHoleDepthDb = dip;
-      }
-      let hiStdSum = 0;
-      for (let k = 0; k < 4; k++) {
-        const mu = hiSums[k] / actMelCnt;
-        hiStdSum += Math.sqrt(Math.max(0, hiSqSums[k] / actMelCnt - mu * mu));
-      }
-      upperMfccStd = hiStdSum / 4;
-    }
-    if (midDeltas.length >= 6) {
-      const mm = meanOf(midDeltas);
-      midBandFluxJitter = stdOf(midDeltas, mm);
-    }
-  }
+  // F51, F52, F58 computed above inside fused measureMelMfccDynamics pass
 
   // F53, F55, F56, F59: Active-frame aggregates
   const effectiveCutoffHz = activeCount
@@ -2189,61 +2442,14 @@ export function extractFeatures(samples, sampleRate, opts = {}) {
     : 0;
   const waveKurtMean = activeCount ? meanOf(activeIndices.map((i) => frameExtras[i].frameKurt)) : 0;
   // F65: High-frequency auditory-filter phase graininess (Patterson 1987 / Kohlrausch 1995)
-  // Measures median time-domain waveform kurtosis inside 1.2–4.5 kHz bandpass (2400 Hz, Q=0.8)
-  // specifically on voiced, non-sibilant vowel-core frames (f0 >= 155 Hz, hfRatio < 0.35) so
-  // low-F0 male glottal-period gaps (~8ms) and voiceless plosive/sibilant bursts do not false-trigger.
-  let hfBandWaveKurt = 3.0;
-  let hfBandWaveKurtCount = 0;
-  const f65Win = Math.max(128, Math.round(sampleRate * 0.021)); // ~21 ms regardless of sampleRate (504 @ 24 kHz)
-  if (n >= f65Win && sampleRate >= 8000 && maxRms > 1e-4 && frames.length > 0) {
-    const fc = 2400;
-    const Q = 0.8;
-    const w0 = (2 * Math.PI * fc) / sampleRate;
-    const alpha = Math.sin(w0) / (2 * Q);
-    const a0 = 1 + alpha;
-    const b0 = alpha / a0;
-    const b2 = -alpha / a0;
-    const a1 = (-2 * Math.cos(w0)) / a0;
-    const a2 = (1 - alpha) / a0;
-    const bp = new Float32Array(n);
-    let bx1 = 0, bx2 = 0, by1 = 0, by2 = 0;
-    for (let i = 0; i < n; i++) {
-      const xi = samples[i];
-      const yi = b0 * xi + b2 * bx2 - a1 * by1 - a2 * by2;
-      bp[i] = yi;
-      bx2 = bx1; bx1 = xi; by2 = by1; by1 = yi;
-    }
-    const win = f65Win;
-    const step = Math.max(64, Math.round(win * 0.5));
-    const hfRmsThr = Math.max(0.012, maxRms * 0.04);
-    const kVals = [];
-    for (let s = 0; s + win <= n; s += step) {
-      const centerSec = (s + win * 0.5) / sampleRate;
-      const fi = Math.min(frames.length - 1, Math.max(0, Math.round(centerSec / hopSec)));
-      const fr = frames[fi];
-      if (!fr || !fr.voiced || fr.f0 < 155 || fr.hfRatio >= 0.35) continue;
-      let e = 0;
-      for (let i = 0; i < win; i++) {
-        const v = bp[s + i];
-        e += v * v;
-      }
-      const r = Math.sqrt(e / win);
-      if (r < hfRmsThr) continue;
-      const invR = 1 / r;
-      let m4 = 0;
-      for (let i = 0; i < win; i++) {
-        const z = bp[s + i] * invR;
-        const z2 = z * z;
-        m4 += z2 * z2;
-      }
-      kVals.push(m4 / win);
-    }
-    hfBandWaveKurtCount = kVals.length;
-    if (kVals.length >= 4) {
-      kVals.sort((a, b) => a - b);
-      hfBandWaveKurt = kVals[Math.floor(kVals.length / 2)];
-    }
-  }
+  const { hfBandWaveKurt, hfBandWaveKurtCount } = measureF65PhaseGraininess(
+    clean,
+    n,
+    sampleRate,
+    maxRms,
+    frames,
+    hopSec
+  );
   const proximityBoomRatio = activeCount
     ? meanOf(activeIndices.map((i) => frameExtras[i].proximityBoomRatio))
     : 0;
@@ -2546,25 +2752,7 @@ export function extractFeatures(samples, sampleRate, opts = {}) {
   const mains = analyzeMainsHum(core.samples, core.sampleRate);
 
   // --- F29: Bitcrush & aliasing ---
-  let uniqueLevelRatio = 0;
-  if (peak > 1e-5 && activeCount > 0) {
-    const seen = new Uint8Array(1025);
-    let distinct = 0;
-    const invP = 1 / peak;
-    for (const idx of activeIndices) {
-      const startSample = idx * hopSize;
-      const endSample = Math.min(n, startSample + hopSize);
-      for (let i = startSample; i < endSample; i++) {
-        const s = Number.isFinite(core.samples[i]) ? core.samples[i] : 0;
-        const q = Math.max(0, Math.min(1024, Math.round(s * invP * 512) + 512));
-        if (seen[q] === 0) {
-          seen[q] = 1;
-          distinct++;
-        }
-      }
-    }
-    uniqueLevelRatio = distinct / 1025;
-  }
+  const uniqueLevelRatio = measureUniqueLevelRatio(clean, n, peak, activeIndices, hopSize);
   const aliasingFloorRatio = activeCount
     ? meanOf(activeIndices.map((i) => frameExtras[i].aliasingFloorRatio))
     : 0;

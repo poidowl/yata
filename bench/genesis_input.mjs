@@ -1,9 +1,18 @@
 import {stepTrace} from "./step_trace.mjs";
+import {inspectGenesisArtifact} from "../src/lenses/genesis_vessel.mjs";
 import {existsSync,readFileSync} from "node:fs";
-import {join} from "node:path";
+import {join,resolve,sep} from "node:path";
 
 const json=p=>JSON.parse(readFileSync(p,"utf8"));
 const optional=p=>existsSync(p)?json(p):null;
+function safeRel(root, rel) {
+  if(typeof rel!=="string" || !rel || rel.startsWith("/") || rel.includes("\\") || rel.split("/").includes(".."))
+    throw Error("Invalid Genesis relative path: "+rel);
+  const absRoot=resolve(root);
+  const abs=resolve(absRoot,rel);
+  if(abs!==absRoot && !abs.startsWith(absRoot+sep)) throw Error("Genesis path escapes root: "+rel);
+  return abs;
+}
 function check(id, pattern) {
   if(typeof id!=="string" || !pattern.test(id)) throw Error("Invalid Genesis study ID");
   return id;
@@ -89,6 +98,25 @@ export function* comparisons(root,{study,clip}={}) {
           trace:{base:optional(left+".json"),candidate:optional(right+".json")},
           fs01:compareFrames(left+".koe",right+".koe")};
       }
+    }
+    return;
+  }
+  const pairs=optional(join(root,"pairs.json"));
+  if(pairs) {
+    if(!Array.isArray(pairs)) throw Error("Invalid pairs.json: expected array");
+    for(const [idx,row] of pairs.entries()) {
+      const i=row.id!=null && Number.isSafeInteger(row.id) ? clipNumber(row.id) : idx;
+      if(!want(i) || (study && study!=="pairs")) continue;
+      const rec={
+        i,group:row.group??"pairs",study:row.study??"pairs",method:"pairs",
+        text:row.text??"",
+        base:safeRel(root,row.base),
+        after:safeRel(root,row.after),
+      };
+      if(row.teacher) rec.teacher=safeRel(root,row.teacher);
+      if(row.gvox) rec.gvox=inspectGenesisArtifact(safeRel(root,row.gvox));
+      if(row.voicelaws) rec.voicelaws=inspectGenesisArtifact(safeRel(root,row.voicelaws));
+      yield rec;
     }
     return;
   }

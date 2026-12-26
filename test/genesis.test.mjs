@@ -84,3 +84,37 @@ test("parallel: compare latest round by default and separate FS01 fields",t=>{
   writeFileSync(join(dir,"bad"),"bad");
   assert.throws(()=>compareFrames(join(dir,"bad"),join(dir,"base/0.koe")),/Invalid FS01/);
 });
+
+test("pairs: load standalone pairs.json with vessel audit and physical lens columns",t=>{
+  const dir=fixture(t), out=join(dir,"out");
+  writeFileSync(join(dir,"base.wav"),wav(48000,260));
+  writeFileSync(join(dir,"cand.wav"),wav(48000,320));
+  writeFileSync(join(dir,"orphan.vessel.json"),JSON.stringify({
+    schema:"genesis.vessel.v1",
+    name:"orphan",
+    S:{lambda:1.0,dAlpha:0.0},
+    P:{pitchMeanSt:0,bowSt:1.2},
+    U:{logSpeed:0},
+    A:{coarticulationLogit:0},
+  }));
+  writeFileSync(join(dir,"pairs.json"),JSON.stringify([
+    {id:0,text:"あいうえお",base:"base.wav",after:"cand.wav",voicelaws:"orphan.vessel.json"},
+  ]));
+  const [item]=[...comparisons(dir)];
+  assert.equal(item.method,"pairs");
+  assert.equal(item.voicelaws.kind,"vessel");
+  assert.equal(item.voicelaws.ok,true);
+  execFileSync(process.execPath,[cli,dir,out]);
+  const result=JSON.parse(readFileSync(join(out,"genesis.json")));
+  assert.ok("mimiDb" in result.rows[0].before.score);
+  assert.ok("linkCos" in result.rows[0].before.score);
+  assert.ok("caress" in result.rows[0].before.score);
+  assert.ok("tractSvd" in result.rows[0].before.score);
+  assert.ok("sobriety" in result.rows[0].before.score);
+  assert.ok("lagAsym" in result.rows[0].before.score);
+
+  writeFileSync(join(dir,"pairs.json"),JSON.stringify([
+    {id:0,base:"../escape.wav",after:"cand.wav"},
+  ]));
+  assert.throws(()=>[...comparisons(dir)],/Invalid Genesis relative path/);
+});

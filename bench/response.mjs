@@ -3,8 +3,18 @@ import {decodeWavBuffer} from "../src/wav.mjs";
 import {analyzeSamples} from "../src/report.mjs";
 import {spectralMotion} from "../src/orthogonality.mjs";
 
-export function responseLab({explain=false}={}) {
+export function responseLab({explain=false,lenses=false}={}) {
   const labels={dip:"短い谷 dB",contour:"ゆっくりした強弱 dB",motion:"音色変化の局所実効次元"};
+  if (lenses) {
+    Object.assign(labels,{
+      mimiDb:"MIMI 0.1 最大突出 dB",
+      linkCos:"Link 01 帯域同期コサイン",
+      caress:"Air-Caress 空気撫で度 %",
+      tractSvd:"Flight 声道 SVD90",
+      sobriety:"母音シラフ度 %",
+      lagAsym:"Lag-RGB 声門非対称 R",
+    });
+  }
   const rows=[], excluded={};
   function read(name) {
     const {samples,sampleRate,channels}=decodeWavBuffer(readFileSync(name));
@@ -13,10 +23,22 @@ export function responseLab({explain=false}={}) {
   }
   
   function measure({samples,sampleRate,channels}) {
-    const {features,falsifiers,profile,verdict}=analyzeSamples(samples,sampleRate,{channels,includeProfile:true});
+    const {features,falsifiers,profile,verdict,lenses:lensData}=analyzeSamples(samples,sampleRate,{
+      channels,
+      includeProfile:true,
+      includeLenses:lenses,
+    });
     const motion=spectralMotion(profile);
     const score={dip:features.phraseFlow.dipP90Db,contour:features.phraseFlow.contourRangeDb,
       motion:motion.p90};
+    if (lenses && lensData) {
+      score.mimiDb=lensData.mimi?.rules?.SOLO?.maxViolationDb ?? 0;
+      score.linkCos=lensData.crossBandLink?.diffCosine ?? 0;
+      score.caress=lensData.airCaress?.caressScorePct ?? 0;
+      score.tractSvd=lensData.flightSvd?.tractSvd90 ?? 0;
+      score.sobriety=lensData.vowelSobriety?.sobrietyScorePct ?? 0;
+      score.lagAsym=lensData.lagRgb?.glottalCoreAsym ?? 0;
+    }
     const fired={};
     for (const f of falsifiers) {
       const key=f.id.split("_")[0];

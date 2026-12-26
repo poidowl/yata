@@ -13,6 +13,7 @@
 import { extractFeatures, extractAudioProfile } from "./features.mjs";
 import { ORIGINAL_6_FALSIFIERS, DEFAULT_FALSIFIERS } from "./falsifiers/index.mjs";
 import { QUARANTINED, TOKIKO_DERIVED, GATE_SET, IMPROVEMENT_EXCLUDED_IDS } from "./falsifiers/gate.mjs";
+import { analyzePhysicalLenses, comparePhysicalLenses } from "./lenses/index.mjs";
 
 const CORE_FALSIFIER_IDS = new Set(ORIGINAL_6_FALSIFIERS.map((f) => f.id));
 
@@ -260,6 +261,10 @@ export function analyzeSamples(samples, sampleRate, options = {}) {
     report.profile = extractAudioProfile(samples, sampleRate, featOpts);
   }
 
+  if (options.includeLenses) {
+    report.lenses = analyzePhysicalLenses(samples, sampleRate, options.lensOptions);
+  }
+
   if (options.precedents) {
     report = applyEarPrecedents(report, options.precedents, { scope: options.scope ?? null });
   }
@@ -325,7 +330,7 @@ export function compareReports(reportA, reportB) {
       ? `OVER-SANITIZATION WARNING: B is more sanitized (+${sanitizationDelta.toFixed(2)}) than A — check if polishing killed living charm!`
       : null;
 
-  return {
+  const cmp = {
     schema: "unkawaii_compare/v0.2",
     a: {
       label: reportA?.label ?? "A",
@@ -345,6 +350,10 @@ export function compareReports(reportA, reportB) {
     overSanitizationWarning,
     deltas,
   };
+  if (reportA?.lenses && reportB?.lenses) {
+    cmp.lensComparison = comparePhysicalLenses(reportA.lenses, reportB.lenses);
+  }
+  return cmp;
 }
 
 /**

@@ -14,7 +14,7 @@ const [root,out]=positionals;
 const trials=[...comparisons(root,{study:values.study,clip:values.clip==null?null:Number(values.clip)})];
 if(!trials.length) throw Error("No matching completed audio study. Check registry.json or supply a corpus.");
 mkdirSync(out,{mode:0o700});
-const lab=responseLab({explain:true});
+const lab=responseLab({explain:true,lenses:true});
 const files=new Map(), cache=new Map(), groups=new Map();
 const save=(name,obj)=>writeFileSync(join(out,name),JSON.stringify(obj,null,2));
 const audio=path=>{

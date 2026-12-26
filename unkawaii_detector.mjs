@@ -67,9 +67,32 @@ import { findTimelineHotspot, generateCounterfactualSlice } from "./src/counterf
 import { analyzeDialogue, renderDialogueMap } from "./src/dialogue.mjs";
 import { buildCorpus } from "./src/synth.mjs";
 import { runDiscoveryLoop, formatDiscoveryForLLM } from "./src/discovery.mjs";
+import {
+  evaluateMimi01,
+  splitCrossBandLr4,
+  measureCrossBandLink1D,
+  measureAirCaress1D,
+  measureFlightVowelSvd,
+  measureVowelSobriety,
+  measureFlightFromKoeBytes,
+  analyzeLagRgb,
+  renderLagPng,
+  renderLagSvg,
+  formatLagReport,
+  inspectGenesisOperators,
+  inspectGenesisArtifact,
+  formatGenesisArtifactForLLM,
+  isGvoxSpell,
+  encodeGvoxSpell,
+  decodeGvoxSpell,
+  analyzePhysicalLenses,
+  comparePhysicalLenses,
+  formatPhysicalLensesForLLM,
+  formatPhysicalLensCompareForLLM,
+} from "./src/lenses/index.mjs";
 
 // ============================================================================
-// Public Programmatic API (v0.1 backward-compatible + v0.2–v0.7 extensions)
+// Public Programmatic API (v0.1 backward-compatible + v0.2–v0.14 extensions)
 // ============================================================================
 export {
   // v0.1 core exports
@@ -120,6 +143,28 @@ export {
   computeBicoherence,
   computeScatteringTexture,
   computePermutationEntropy,
+  // v0.14 extensions (TTS-LABO & Genesis v2.8.0-operators non-veto lenses)
+  evaluateMimi01,
+  splitCrossBandLr4,
+  measureCrossBandLink1D,
+  measureAirCaress1D,
+  measureFlightVowelSvd,
+  measureVowelSobriety,
+  measureFlightFromKoeBytes,
+  analyzeLagRgb,
+  renderLagPng,
+  renderLagSvg,
+  formatLagReport,
+  inspectGenesisOperators,
+  inspectGenesisArtifact,
+  formatGenesisArtifactForLLM,
+  isGvoxSpell,
+  encodeGvoxSpell,
+  decodeGvoxSpell,
+  analyzePhysicalLenses,
+  comparePhysicalLenses,
+  formatPhysicalLensesForLLM,
+  formatPhysicalLensCompareForLLM,
 };
 
 // ============================================================================
@@ -129,18 +174,19 @@ const USAGE = `Usage:
   node unkawaii_detector.mjs <file.wav> [--format llm|json] [--verbose] [--falsifiers all|core]
                                         [--policy core_veto|veto_all|shelf_veto] [--contested <ID1,ID2,...>]
                                         [--precedents <path.json> | --shelf <path.json>] [--scope <scope>]
-                                        [--view [micro|compact|full]] [--zoom [auto|<t0>..<t1>]] [--timeline]
+                                        [--view [micro|compact|full]] [--zoom [auto|<t0>..<t1>]] [--timeline] [--lenses]
                                         [--counterfactual <out.wav> [--cf-window <t0>..<t1>] [--cf-mode soften_mps|breath_tail]]
                                         [--charset ascii|unicode] [--width <N>]
-                                        [--svg <out.svg>] [--png <out.png>]
+                                        [--svg <out.svg>] [--png <out.png>] [--lag-png <out.png>] [--lag-svg <out.svg>]
   node unkawaii_detector.mjs --compare <a.wav> <b.wav> [--format llm|json] [--verbose] [--falsifiers all|core]
                                                        [--policy core_veto|veto_all|shelf_veto] [--contested <ID1,ID2,...>]
                                                        [--precedents <path.json> | --shelf <path.json>] [--scope <scope>]
-                                                       [--view [micro|compact|full]] [--timeline] [--svg <out.svg>] [--png <out.png>]
+                                                       [--view [micro|compact|full]] [--timeline] [--lenses] [--svg <out.svg>] [--png <out.png>]
   node unkawaii_detector.mjs --diff <a.wav> <b.wav> [--falsifiers all|core] [--policy core_veto|veto_all|shelf_veto]
-                                                    [--contested <ID1,ID2,...>] [--timeline]
+                                                    [--contested <ID1,ID2,...>] [--timeline] [--lenses]
                                                     [--charset ascii|unicode] [--width <N>]
                                                     [--svg <out.svg>] [--png <out.png>]
+  node unkawaii_detector.mjs --inspect-genesis <gvox|json|fs01|wav> [--format llm|json]
   node unkawaii_detector.mjs --timeline-diff <a.wav> <b.wav> [--format llm|json] [--charset ascii|unicode] [--width <N>]
   node unkawaii_detector.mjs --dialogue <a.wav> <b.wav> [--format llm|json] [--charset ascii|unicode] [--width <N>]
   node unkawaii_detector.mjs --discover [--format llm|json] [--view] [--charset ascii|unicode]
@@ -401,6 +447,39 @@ function parseCliArgs(argv) {
       continue;
     }
 
+    if (arg === "--lenses") {
+      opts.lenses = true;
+      continue;
+    }
+
+    if (arg === "--lag-png") {
+      const val = argv[++i];
+      if (!val || val.startsWith("-")) {
+        throw new Error("--lag-png requires an output file path");
+      }
+      opts.lagPngOut = val;
+      continue;
+    }
+
+    if (arg === "--lag-svg") {
+      const val = argv[++i];
+      if (!val || val.startsWith("-")) {
+        throw new Error("--lag-svg requires an output file path");
+      }
+      opts.lagSvgOut = val;
+      continue;
+    }
+
+    if (arg === "--inspect-genesis") {
+      const val = argv[++i];
+      if (!val || val.startsWith("-")) {
+        throw new Error("--inspect-genesis requires a GVOX/JSON/FS01/WAV path or gvox1: spell");
+      }
+      opts.mode = "inspect_genesis";
+      opts.files.push(val);
+      continue;
+    }
+
     if (arg === "--png") {
       const val = argv[++i];
       if (!val || val.startsWith("-")) {
@@ -505,6 +584,31 @@ function runCli(argv) {
     return;
   }
 
+  if (opts.mode === "inspect_genesis") {
+    const target = opts.files[0];
+    if (!target) {
+      throw new Error("--inspect-genesis requires a GVOX/JSON/FS01/WAV path or gvox1: spell");
+    }
+    if (typeof target === "string" && target.toLowerCase().endsWith(".wav") && fs.existsSync(target)) {
+      const wav = loadWavFile(target);
+      const genesisOperators = inspectGenesisOperators(wav.samples, wav.sampleRate);
+      const lenses = analyzePhysicalLenses(wav.samples, wav.sampleRate);
+      if (opts.format === "json") {
+        console.log(JSON.stringify({ kind: "wav", source: target, genesisOperators, lenses }, null, 2));
+      } else {
+        console.log(formatPhysicalLensesForLLM(lenses));
+      }
+    } else {
+      const info = inspectGenesisArtifact(target);
+      if (opts.format === "json") {
+        console.log(JSON.stringify(info, null, 2));
+      } else {
+        console.log(formatGenesisArtifactForLLM(info));
+      }
+    }
+    return;
+  }
+
   if (opts.mode === "compare" || opts.mode === "diff") {
     const [fileA, fileB] = opts.files;
     if (!fileA || !fileB) {
@@ -519,6 +623,7 @@ function runCli(argv) {
       label: path.basename(fileA),
       falsifiers,
       policy: opts.policy,
+      includeLenses: opts.lenses,
       ...contestedOpt,
       ...precedentsOpt,
       ...chA,
@@ -527,6 +632,7 @@ function runCli(argv) {
       label: path.basename(fileB),
       falsifiers,
       policy: opts.policy,
+      includeLenses: opts.lenses,
       ...contestedOpt,
       ...precedentsOpt,
       ...chB,
@@ -560,6 +666,9 @@ function runCli(argv) {
       if (tlA && tlB) {
         out.push("", renderTimelineDiff(tlA, tlB, { charset: opts.charset, width: opts.width }));
       }
+      if (opts.lenses && repA.lenses && repB.lenses) {
+        out.push("", formatPhysicalLensCompareForLLM(comparePhysicalLenses(repA.lenses, repB.lenses)));
+      }
       console.log(out.join("\n"));
       return;
     }
@@ -582,6 +691,9 @@ function runCli(argv) {
       if (tlA && tlB) {
         out.push("", renderTimelineDiff(tlA, tlB, { charset: opts.charset, width: opts.width }));
       }
+      if (opts.lenses && cmp.lensComparison) {
+        out.push("", formatPhysicalLensCompareForLLM(cmp.lensComparison));
+      }
       console.log(out.join("\n"));
     }
     return;
@@ -599,6 +711,7 @@ function runCli(argv) {
     label: path.basename(file),
     falsifiers,
     policy: opts.policy,
+    includeLenses: opts.lenses,
     ...contestedOpt,
     ...precedentsOpt,
     ...chOpt,
@@ -629,6 +742,11 @@ function runCli(argv) {
   if (opts.pngOut) {
     fs.writeFileSync(opts.pngOut, renderPngVision(profile, rep));
   }
+  if (opts.lagPngOut || opts.lagSvgOut) {
+    const lag = analyzeLagRgb(wav.samples, wav.sampleRate, { skipLinear: true });
+    if (opts.lagPngOut) fs.writeFileSync(opts.lagPngOut, renderLagPng(lag));
+    if (opts.lagSvgOut) fs.writeFileSync(opts.lagSvgOut, renderLagSvg(lag), "utf8");
+  }
 
   if (opts.format === "json") {
     const outObj = { ...rep };
@@ -655,6 +773,9 @@ function runCli(argv) {
     if (timeline) {
       parts.push("", renderSegmentTimeline(timeline, { charset: opts.charset }));
     }
+    if (opts.lenses && rep.lenses) {
+      parts.push("", formatPhysicalLensesForLLM(rep.lenses));
+    }
     if (cfResult) {
       parts.push(
         "",
@@ -667,6 +788,9 @@ function runCli(argv) {
     const parts = [formatForLLM(rep, { verbose: opts.verbose })];
     if (timeline) {
       parts.push("", renderSegmentTimeline(timeline, { charset: opts.charset }));
+    }
+    if (opts.lenses && rep.lenses) {
+      parts.push("", formatPhysicalLensesForLLM(rep.lenses));
     }
     if (cfResult) {
       parts.push(
