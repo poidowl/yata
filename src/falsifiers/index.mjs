@@ -1,11 +1,11 @@
 /**
- * src/falsifiers/index.mjs — 74-Axis "Unkawaii" Falsifier Registry
+ * src/falsifiers/index.mjs — 75-Axis "Unkawaii" Falsifier Registry
  *
  * Exports:
  *   - ORIGINAL_6_FALSIFIERS: F1–F6 (v0.1 backward-compatible core)
- *   - DEFAULT_FALSIFIERS:    F1–F74 in exact numerical order
+ *   - DEFAULT_FALSIFIERS:    F1–F75 in exact numerical order
  *   - ORTHOGONAL_AXES:       Axes confirmed neither kawaii nor unkawaii (freedom-of-expression map)
- *   - TOOLBOX_FALSIFIERS:    F7–F74 excluding ORTHOGONAL_AXES (diagnostic/toolbox axes)
+ *   - TOOLBOX_FALSIFIERS:    F7–F75 excluding ORTHOGONAL_AXES (diagnostic/toolbox axes)
  *   - createFalsifiers(thresholdOverrides = {}, baseFalsifiers = DEFAULT_FALSIFIERS)
  *
  * Zero external dependencies. Pure ES Module.
@@ -17,7 +17,7 @@ import { SPECTRAL_CORE_FALSIFIERS, SPECTRAL_EXTRA_FALSIFIERS } from "./spectral.
 import { PROSODY_FALSIFIERS } from "./prosody.mjs";
 import { SPATIAL_FALSIFIERS } from "./spatial.mjs";
 import { DYNAMICS_FALSIFIERS } from "./dynamics.mjs";
-import { ACOUSTICS_FALSIFIERS } from "./acoustics.mjs";
+import { ACOUSTICS_FALSIFIERS, ACOUSTICS_EXTRA_FALSIFIERS } from "./acoustics.mjs";
 import { FATIGUE_FALSIFIERS } from "./fatigue.mjs";
 import { MEASURE_FALSIFIERS } from "./measure.mjs";
 import { LEGATO_FALSIFIERS } from "./legato.mjs";
@@ -36,6 +36,7 @@ export const DEFAULT_FALSIFIERS = Object.freeze([
   ...FATIGUE_FALSIFIERS,          // F57–F65
   ...MEASURE_FALSIFIERS,          // F66–F70
   ...LEGATO_FALSIFIERS,          // F71–F74
+  ...ACOUSTICS_EXTRA_FALSIFIERS,  // F75
 ]);
 
 /**

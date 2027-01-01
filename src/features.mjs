@@ -1211,7 +1211,10 @@ function runCoreAnalysis(samplesInput, sampleRateInput, opts = {}) {
     tailStartSec,
     tailTruncatedAtEof,
     frameExtras,
+    meanPow,
     meanLogMag,
+    halfBins,
+    binHz,
     specFrameCount,
   };
 }
@@ -2047,6 +2050,70 @@ function measureMelMfccDynamics(dbMat, frames, dynThr) {
   return { mfccVelMean, spectralHoleDepthDb, midBandFluxJitter, upperMfccStd };
 }
 
+/**
+ * F75: Bandpass-trapped high-frequency hiss shelf (5.5–8.4 kHz vs 8.8–10.8 kHz cutoff cliff).
+ * Zero extra FFTs: reads the active-frame average power spectrum `meanPow` already computed
+ * inside `runStftFrameLoop`. Requires sampleRate >= 24 kHz (Nyquist >= 12 kHz).
+ */
+function measureHfBandpassShelf(meanPow, sampleRate, halfBins, binHz, specFrameCount) {
+  if (!(meanPow && sampleRate >= 24000 && binHz > 0 && halfBins > 16 && specFrameCount >= 8)) {
+    return {
+      hfShelfObservable: false,
+      hfShelfCliffDb: 0,
+      hfShelfPresenceDb: -90,
+      hfShelfFlatness: 0,
+      hfUpperFlatness: 1,
+    };
+  }
+  const binOf = (hz) => Math.max(0, Math.min(halfBins - 1, Math.round(hz / binHz)));
+  const b80 = Math.max(1, binOf(80));
+  const b4800 = binOf(4800);
+  const b5500 = binOf(5500);
+  const b8400 = binOf(8400);
+  const b8800 = binOf(8800);
+  const b10800 = binOf(Math.min(10800, sampleRate * 0.45));
+  const b11500 = binOf(Math.min(11500, sampleRate * 0.48));
+  if (!(b8400 > b5500 + 2 && b10800 > b8800 + 2)) {
+    return {
+      hfShelfObservable: false,
+      hfShelfCliffDb: 0,
+      hfShelfPresenceDb: -90,
+      hfShelfFlatness: 0,
+      hfUpperFlatness: 1,
+    };
+  }
+
+  let fullPow = 0;
+  for (let b = b80; b <= b11500; b++) fullPow += meanPow[b];
+  let shelfPow = 0;
+  for (let b = b5500; b <= b8400; b++) shelfPow += meanPow[b];
+  let airPow = 0;
+  for (let b = b8800; b <= b10800; b++) airPow += meanPow[b];
+
+  const shelfDens = shelfPow / (b8400 - b5500 + 1);
+  const airDens = airPow / (b10800 - b8800 + 1);
+  const hfShelfCliffDb = 10 * Math.log10((shelfDens + 1e-18) / (airDens + 1e-18));
+  const hfShelfPresenceDb = 10 * Math.log10((shelfPow + 1e-18) / (fullPow + 1e-18));
+
+  const bandFlatness = (lo, hi) => {
+    const cnt = Math.max(1, hi - lo + 1);
+    let lin = 0;
+    for (let b = lo; b <= hi; b++) lin += meanPow[b];
+    const arith = lin / cnt;
+    if (!(arith > 1e-18)) return 0;
+    const logSum = sumLogRange(meanPow, lo, hi);
+    return Math.max(0, Math.min(1, Math.exp(logSum / cnt) / (arith + 1e-18)));
+  };
+
+  return {
+    hfShelfObservable: true,
+    hfShelfCliffDb,
+    hfShelfPresenceDb,
+    hfShelfFlatness: bandFlatness(b5500, b8400),
+    hfUpperFlatness: bandFlatness(b4800, b10800),
+  };
+}
+
 export function extractFeatures(samples, sampleRate, opts = {}) {
   const core = runCoreAnalysis(samples, sampleRate, opts);
   const {
@@ -2075,7 +2142,10 @@ export function extractFeatures(samples, sampleRate, opts = {}) {
     tailStartSec,
     tailTruncatedAtEof,
     frameExtras,
+    meanPow,
     meanLogMag,
+    halfBins,
+    binHz,
     specFrameCount,
   } = core;
 
@@ -2796,6 +2866,9 @@ export function extractFeatures(samples, sampleRate, opts = {}) {
   // --- F71–F74 distributional legato & source-continuity mirror axes ---
   const legato = computeLegatoMeasures(frames, frameExtras, dbMat, maxRms);
 
+  // --- F75 bandpass-trapped high-frequency hiss shelf (zero extra FFTs) ---
+  const hfShelf = measureHfBandpassShelf(meanPow, core.sampleRate, halfBins, binHz, specFrameCount);
+
   // --- v0.12 Pure-JS Mathematical Lenses (non-veto) ---
   const bico = computeBicoherence(core.norm, core.sampleRate, frames, hopSec);
   const scat = computeScatteringTexture(dbMat, frames, hopSec);
@@ -2995,6 +3068,13 @@ export function extractFeatures(samples, sampleRate, opts = {}) {
     agcVoicedF0StdSemi: roundTo(legato.agcVoicedF0StdSemi, 2),
     agcVoicedFrameCount: legato.agcVoicedFrameCount,
     agcWorstTimeSec: roundTo(legato.agcWorstTimeSec, 3),
+
+    // === F75 Bandpass-Trapped High-Frequency Hiss Shelf ===
+    hfShelfObservable: hfShelf.hfShelfObservable,
+    hfShelfCliffDb: roundTo(hfShelf.hfShelfCliffDb, 2),
+    hfShelfPresenceDb: roundTo(hfShelf.hfShelfPresenceDb, 2),
+    hfShelfFlatness: roundTo(hfShelf.hfShelfFlatness, 4),
+    hfUpperFlatness: roundTo(hfShelf.hfUpperFlatness, 4),
 
     // === v0.12 Pure-JS Mathematical Lenses (non-veto) ===
     bicoherenceMean: roundTo(bico.bicoherenceMean, 4),

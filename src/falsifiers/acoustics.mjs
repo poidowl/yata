@@ -231,3 +231,55 @@ export const ACOUSTICS_FALSIFIERS = [
     },
   },
 ];
+
+export const ACOUSTICS_EXTRA_FALSIFIERS = [
+  {
+    id: "F75_BANDPASS_HISS_SHELF",
+    domain: "environment_digital_spatial",
+    name: "Bandpass-Trapped High-Frequency Hiss Shelf (5.5–8.5 kHz Cutoff Cliff)",
+    detect(f, override) {
+      const observable = Boolean(f?.hfShelfObservable);
+      const cliffDb = num(f?.hfShelfCliffDb, 0);
+      const presenceDb = num(f?.hfShelfPresenceDb, -90);
+      const shelfFlatness = num(f?.hfShelfFlatness, 0);
+      const upperFlatness = num(f?.hfUpperFlatness, 1);
+      const dur = num(f?.durationSec, 0);
+      const sr = num(f?.sampleRate, 0);
+      const { threshold, isNumericOverride, opts } = resolveThreshold(override, 0.5);
+      const minCliffDb = num(opts?.minCliffDb, 16.5);
+      const maxUpperFlatness = num(opts?.maxUpperFlatness, 0.25);
+      const minPresenceDb = num(opts?.minPresenceDb, -46);
+      const minShelfFlatness = num(opts?.minShelfFlatness, 0.14);
+
+      // Guards:
+      //  - observable requires sampleRate >= 24 kHz (Nyquist >= 12 kHz) and active STFT frames
+      //  - presenceDb >= -46 dB separates audible trapped hiss from muffled low-pass silence (F53)
+      //  - shelfFlatness >= 0.14 separates noisy hiss shelves from pure high-pitched tonal whistles/chimes
+      const eligible =
+        observable &&
+        dur >= 0.6 &&
+        presenceDb >= minPresenceDb &&
+        shelfFlatness >= minShelfFlatness;
+
+      const sCliff = clamp01((cliffDb - (minCliffDb - 5.0)) / 10.0);
+      const sCollapse = clamp01((maxUpperFlatness + 0.12 - upperFlatness) / 0.24);
+      const score = eligible ? round3(0.65 * sCliff + 0.35 * sCollapse) : 0;
+      const triggered = isNumericOverride
+        ? eligible && score >= threshold
+        : eligible && cliffDb >= minCliffDb && upperFlatness <= maxUpperFlatness && score >= threshold;
+
+      return {
+        observed: observable,
+        triggered,
+        score,
+        threshold,
+        evidence: observable
+          ? `hfShelfCliff(5.5-8.4k/8.8-10.8k)=${cliffDb}dB, upperFlat=${upperFlatness}, shelfFlat=${shelfFlatness}, shelfRel=${presenceDb}dB`
+          : `unobservable(sr=${sr}Hz<24kHz)`,
+        hint: "Extend or taper high-frequency breath/air smoothly past 8.5 kHz instead of trapping hiss inside a narrow 5.5–8.5 kHz bandpass shelf.",
+        where: { freqHz: 7000 },
+      };
+    },
+  },
+];
+

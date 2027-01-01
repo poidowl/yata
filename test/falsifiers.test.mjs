@@ -130,10 +130,10 @@ function getFalsifierResult(report, id) {
   return found;
 }
 
-describe("M2: 74-Axis Falsifier Registry & Report Engine", () => {
-  it("exports ORIGINAL_6_FALSIFIERS (6) and DEFAULT_FALSIFIERS (74) in exact F1..F74 order with unique IDs", () => {
+describe("M2: 75-Axis Falsifier Registry & Report Engine", () => {
+  it("exports ORIGINAL_6_FALSIFIERS (6) and DEFAULT_FALSIFIERS (75) in exact F1..F75 order with unique IDs", () => {
     assert.equal(ORIGINAL_6_FALSIFIERS.length, 6);
-    assert.equal(DEFAULT_FALSIFIERS.length, 74);
+    assert.equal(DEFAULT_FALSIFIERS.length, 75);
 
     const expectedCoreIds = [
       "F1_HARSH_EDGE",
@@ -149,7 +149,7 @@ describe("M2: 74-Axis Falsifier Registry & Report Engine", () => {
     );
 
     const seen = new Set();
-    for (let i = 0; i < 74; i++) {
+    for (let i = 0; i < 75; i++) {
       const f = DEFAULT_FALSIFIERS[i];
       assert.ok(f.id.startsWith(`F${i + 1}_`), `Index ${i} expected F${i + 1}_*, got ${f.id}`);
       assert.equal(typeof f.domain, "string");
@@ -160,7 +160,7 @@ describe("M2: 74-Axis Falsifier Registry & Report Engine", () => {
     }
   });
 
-  it("clean pleasant positive controls survive 0/64 (warm voice, sasayaki whisper, warm chime, clean stereo)", () => {
+  it("clean pleasant positive controls survive 0/75 (warm voice, sasayaki whisper, warm chime, clean stereo)", () => {
     const positives = [
       { label: "warm_voice", samples: genWarmVoice(0.65, 101) },
       { label: "sasayaki_whisper", samples: genSasayakiWhisper(0.65, 202) },
@@ -173,12 +173,12 @@ describe("M2: 74-Axis Falsifier Registry & Report Engine", () => {
       assert.equal(
         rep.verdict,
         "SURVIVED_KAWAII_CANDIDATE",
-        `${item.label} should survive 0/74, but triggered: ${triggered
+        `${item.label} should survive 0/75, but triggered: ${triggered
           .map((t) => `${t.id}(score=${t.score}, ${t.evidence})`)
           .join("; ")}`
       );
       assert.equal(rep.triggeredCount, 0);
-      assert.equal(rep.totalFalsifiers, 74);
+      assert.equal(rep.totalFalsifiers, 75);
       for (const f of rep.falsifiers) {
         assert.ok(Number.isFinite(f.score) && f.score >= 0 && f.score <= 1, `${f.id} score invalid`);
       }
@@ -739,7 +739,7 @@ describe("M2: 74-Axis Falsifier Registry & Report Engine", () => {
       ["short15ms", shortClip],
     ]) {
       const rep = analyzeSamples(buf, SR, { label });
-      assert.equal(rep.totalFalsifiers, 74);
+      assert.equal(rep.totalFalsifiers, 75);
       for (const f of rep.falsifiers) {
         assert.ok(
           Number.isFinite(f.score) && f.score >= 0 && f.score <= 1,
@@ -790,7 +790,7 @@ describe("M2: 74-Axis Falsifier Registry & Report Engine", () => {
     });
 
     const cmp = compareReports(repCore, repAll);
-    assert.equal(cmp.deltas.length, 74);
+    assert.equal(cmp.deltas.length, 75);
 
     const d1 = cmp.deltas.find((d) => d.id === "F1_HARSH_EDGE");
     assert.ok(d1 && d1.aScore !== null && d1.bScore !== null && d1.deltaBMinusA !== null);
@@ -813,7 +813,7 @@ describe("M2: 74-Axis Falsifier Registry & Report Engine", () => {
     const compactClean = formatForLLM(repClean);
     const verboseClean = formatForLLM(repClean, { verbose: true });
     assert.ok(compactClean.split("\n").length <= 10, `Compact clean too long: ${compactClean.split("\n").length}`);
-    assert.ok(verboseClean.split("\n").length > 74, "Verbose dump should include all 74 falsifiers");
+    assert.ok(verboseClean.split("\n").length > 75, "Verbose dump should include all 75 falsifiers");
 
     const repBad = analyzeSamples(dc, SR, { label: "dc_bad" });
     const compactBad = formatForLLM(repBad);
@@ -1767,5 +1767,94 @@ describe("M2: 74-Axis Falsifier Registry & Report Engine", () => {
     assert.equal(f74Agc.triggered, true, f74Agc.evidence);
     assert.ok(f74Agc.score > f74Nat.score + 0.35, `${f74Nat.score} -> ${f74Agc.score}`);
   });
+
+  it("F75_BANDPASS_HISS_SHELF catches trapped 5.5-8.5 kHz bandpass hiss shelves while sparing broadband air, pure tones, and <24 kHz audio", () => {
+    const sr48 = 48000;
+    const dur = 1.0;
+    const n48 = Math.round(sr48 * dur);
+    let seed = 7501;
+    const rng = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+
+    // Warm voiced base at 48 kHz (with F0-coupled amplitude modulation so Core-6 is clear)
+    const base48 = new Float32Array(n48);
+    let ph = 0;
+    for (let i = 0; i < n48; i++) {
+      const t = i / sr48;
+      const env = smoothEnv(t, dur, 0.08, 0.16);
+      const contour = Math.sin(2 * Math.PI * 2.1 * t);
+      const f0 = 260 * (1 + 0.08 * contour);
+      const amp = 0.25 * (1 + 0.28 * contour);
+      ph += (2 * Math.PI * f0) / sr48;
+      base48[i] = amp * env * (Math.sin(ph) + 0.45 * Math.sin(2 * ph) + 0.18 * Math.sin(3 * ph));
+    }
+
+    // Helper: 4th-order zero-dep SVF bandpass
+    const bp4 = (src, sr, fc, bw) => {
+      const g = Math.tan((Math.PI * fc) / sr);
+      const k = Math.max(0.08, bw / fc);
+      const a1 = 1 / (1 + g * (g + k));
+      const a2 = g * a1;
+      const a3 = g * a2;
+      const out = new Float32Array(src.length);
+      let ic1 = 0, ic2 = 0, ic3 = 0, ic4 = 0;
+      for (let i = 0; i < src.length; i++) {
+        const v3a = src[i] - ic2, v1a = a1 * ic1 + a2 * v3a, v2a = ic2 + a2 * ic1 + a3 * v3a;
+        ic1 = 2 * v1a - ic1; ic2 = 2 * v2a - ic2;
+        const y1 = k * v1a;
+        const v3b = y1 - ic4, v1b = a1 * ic3 + a2 * v3b, v2b = ic4 + a2 * ic3 + a3 * v3b;
+        ic3 = 2 * v1b - ic3; ic4 = 2 * v2b - ic4;
+        out[i] = k * v1b;
+      }
+      return out;
+    };
+
+    const white = Float32Array.from({ length: n48 }, () => (rng() * 2 - 1));
+    const shelfNoise = bp4(white, sr48, 6700, 1800);   // trapped 5.5-8.0 kHz bandpass hiss!
+    const broadAir = bp4(white, sr48, 8500, 7500);     // smooth broadband air across 5-12+ kHz
+
+    const withShelf = new Float32Array(n48);
+    const withBroadAir = new Float32Array(n48);
+    const withPureTone = new Float32Array(n48);
+    for (let i = 0; i < n48; i++) {
+      const env = smoothEnv(i / sr48, dur, 0.08, 0.16);
+      withShelf[i] = base48[i] + 0.035 * env * shelfNoise[i];
+      withBroadAir[i] = base48[i] + 0.025 * env * broadAir[i];
+      withPureTone[i] = base48[i] + 0.02 * env * Math.sin((2 * Math.PI * 6800 * i) / sr48);
+    }
+
+    const repShelf = analyzeSamples(withShelf, sr48, { label: "f75_bandpass_shelf" });
+    const repAir = analyzeSamples(withBroadAir, sr48, { label: "f75_broadband_air" });
+    const repTone = analyzeSamples(withPureTone, sr48, { label: "f75_pure_tone_7k" });
+
+    const f75Shelf = getFalsifierResult(repShelf, "F75_BANDPASS_HISS_SHELF");
+    const f75Air = getFalsifierResult(repAir, "F75_BANDPASS_HISS_SHELF");
+    const f75Tone = getFalsifierResult(repTone, "F75_BANDPASS_HISS_SHELF");
+
+    assert.equal(f75Shelf.observed, true);
+    assert.equal(f75Shelf.triggered, true, f75Shelf.evidence);
+    assert.equal(f75Shelf.diagnostic, true, "F75 must remain diagnostic under core_veto");
+    assert.equal(f75Shelf.where?.freqHz, 7000);
+    assert.equal(repShelf.verdict, "SURVIVED_KAWAII_CANDIDATE", "Core-6 veto policy must remain untouched");
+
+    assert.equal(f75Air.observed, true);
+    assert.equal(f75Air.triggered, false, f75Air.evidence);
+    assert.equal(f75Tone.observed, true);
+    assert.equal(f75Tone.triggered, false, f75Tone.evidence);
+
+    // Narrowband 16 kHz audio (Nyquist = 8 kHz) must report observed=false and never trigger
+    const sr16 = 16000;
+    const x16 = Float32Array.from({ length: sr16 }, (_, i) => {
+      const t = i / sr16;
+      return 0.25 * smoothEnv(t, 1.0, 0.08, 0.16) * Math.sin(2 * Math.PI * 260 * t);
+    });
+    const rep16 = analyzeSamples(x16, sr16, { label: "f75_sr16k" });
+    const f75_16 = getFalsifierResult(rep16, "F75_BANDPASS_HISS_SHELF");
+    assert.equal(f75_16.observed, false, f75_16.evidence);
+    assert.equal(f75_16.triggered, false);
+  });
 });
+
 
